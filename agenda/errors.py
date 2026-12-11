@@ -17,7 +17,12 @@ EVENTO_NAO_ENCONTRADO = "EVENTO_NAO_ENCONTRADO"
 LEMBRETE_NAO_ENCONTRADO = "LEMBRETE_NAO_ENCONTRADO"
 CALENDARIO_NAO_ENCONTRADO = "CALENDARIO_NAO_ENCONTRADO"
 ESCOPO_OCORRENCIA_OBRIGATORIO = "ESCOPO_OCORRENCIA_OBRIGATORIO"
-CONFLITO_VERSAO = "CONFLITO_VERSAO"
+PRECONDICAO_FALHOU = "PRECONDICAO_FALHOU"
+PRECONDICAO_NECESSARIA = "PRECONDICAO_NECESSARIA"
+EDICAO_BLOQUEADA = "EDICAO_BLOQUEADA"
+TIPO_CONTEUDO_INVALIDO = "TIPO_CONTEUDO_INVALIDO"
+CABECALHOS_EXCEDIDOS = "CABECALHOS_EXCEDIDOS"
+SERVICO_SOBRECARGA = "SERVICO_SOBRECARGA"
 IDEMPOTENCIA_CONFLITANTE = "IDEMPOTENCIA_CONFLITANTE"
 PAYLOAD_EXCEDIDO = "PAYLOAD_EXCEDIDO"
 FUSO_INVALIDO = "FUSO_INVALIDO"
@@ -31,10 +36,9 @@ CREDENCIAL_APPLE_INVALIDA = "CREDENCIAL_APPLE_INVALIDA"
 BANCO_INDISPONIVEL = "BANCO_INDISPONIVEL"
 CONFIRMACAO_PENDENTE = "CONFIRMACAO_PENDENTE"
 
-# Códigos citados em 06-interfaces.md §2 que não existem como linha própria no
-# §5 do contrato. ETAG_DESATUALIZADO vira alias de CONFLITO_VERSAO (mesmo
-# 409, mesmo significado); IDEMPOTENCIA_EM_VOO ganha linha própria (409).
-ETAG_DESATUALIZADO = CONFLITO_VERSAO
+# Alias interno: ETag vencido é 412 PRECONDICAO_FALHOU (04 §5). CONFLITO_VERSAO
+# foi removido do contrato e não deve ser emitido.
+ETAG_DESATUALIZADO = PRECONDICAO_FALHOU
 IDEMPOTENCIA_EM_VOO = "IDEMPOTENCIA_EM_VOO"
 
 # Códigos de infraestrutura HTTP exigidos pelo servidor (Host, Origin, método,
@@ -62,7 +66,12 @@ CATALOGO: dict[str, tuple[int, str]] = {
         409,
         "Este evento é recorrente. Informe scope=occurrence ou scope=series.",
     ),
-    CONFLITO_VERSAO: (409, "O evento mudou desde a sua leitura. Leia de novo e reenvie."),
+    PRECONDICAO_FALHOU: (412, "O recurso mudou ou o identificador já existe; leia de novo."),
+    PRECONDICAO_NECESSARIA: (428, "Envie If-Match com a revision lida."),
+    EDICAO_BLOQUEADA: (409, "Este evento não pode ser alterado com segurança: {motivo}."),
+    TIPO_CONTEUDO_INVALIDO: (415, "Envie Content-Type: application/json."),
+    CABECALHOS_EXCEDIDOS: (431, "Mais de 8 KiB ou 50 cabeçalhos."),
+    SERVICO_SOBRECARGA: (503, "Serviço sobrecarregado; tente em alguns segundos."),
     IDEMPOTENCIA_CONFLITANTE: (
         409,
         "A mesma Idempotency-Key foi usada com um corpo diferente.",
@@ -176,8 +185,23 @@ class Unauthorized(AppError):
 
 
 class Conflict(AppError):
+    status = 412
+    code = PRECONDICAO_FALHOU
+
+
+class PrecondicaoNecessaria(AppError):
+    status = 428
+    code = PRECONDICAO_NECESSARIA
+
+
+class EdicaoBloqueada(AppError):
     status = 409
-    code = CONFLITO_VERSAO
+    code = EDICAO_BLOQUEADA
+
+
+class TipoConteudoInvalido(AppError):
+    status = 415
+    code = TIPO_CONTEUDO_INVALIDO
 
 
 class RateLimited(AppError):

@@ -37,8 +37,8 @@ services:
     environment:
       AGENDA_HOST: "127.0.0.1"
       AGENDA_PORT: "8787"
-      AGENDA_DB: /var/lib/apple-agenda/agenda.db
-      AGENDA_LOG_DIR: /var/log/apple-agenda
+      AGENDA_DB_PATH: /var/lib/apple-agenda/agenda.db
+      AGENDA_LOGS_DIR: /var/log/apple-agenda
       TZ: America/Sao_Paulo
 
     volumes:

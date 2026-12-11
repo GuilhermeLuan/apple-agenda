@@ -141,7 +141,7 @@ Regras:
 | F2 e F3 ler agenda ou evento | `read` do alias | Período de até 90 dias | 400, 403, 404 |
 | F4 criar evento | `create` | `Idempotency-Key`; UID novo; `If-None-Match: *` | 409, 412, 422 |
 | F5 editar ou mover | `update` | `If-Match`; preservar propriedades desconhecidas; bloquear convidados; não mudar UID nem calendário | 409, 412, 422, 428 |
-| F6 apagar | `delete` + `read` | `If-Match`, confirmação do UID e escopo de recorrência; sem lote | 400, 403, 409, 412, 428 |
+| F6 apagar | `delete` + `read` | `If-Match`, confirmação do UID no corpo (`confirm_uid`) e escopo de recorrência; `scope=series` é a confirmação adicional da série; sem lote | 400, 403, 409, 412, 428 |
 | F7 criar lembrete | `reminders:...:create` | `Idempotency-Key` | 409, 422 |
 | F9 concluir lembrete | `reminders:...:update` | Idempotente; repetição devolve o mesmo resultado | 403, 404 |
 | F11 consultar audit | `audit:read` | Até 90 dias; somente leitura; resumo, sem notas completas | 400, 403 |
@@ -152,7 +152,7 @@ Regras:
 
 1. Escopo `delete` explícito, que não é herdado de `update`, e `read` no mesmo alias, porque ETag e confirmação exigem leitura.
 2. `If-Match` com o ETag da leitura mais recente.
-3. Confirmação do UID no corpo ou em cabeçalho próprio; ausente ou diferente, 400.
+3. Confirmação do UID no corpo (`confirm_uid`); ausente ou diferente, 400.
 4. Um evento por chamada. Não existe endpoint de lote, filtro ou "apagar tudo".
 5. Recorrência: `scope=occurrence` ou `scope=series` explícito; sem isso, 409. Série inteira exige confirmação adicional.
 6. Evento com `ATTENDEE` ou `ORGANIZER` é bloqueado com 409 para não disparar cancelamento a convidados.
@@ -165,7 +165,7 @@ Regras:
 - `If-Match` obrigatório. Sem cabeçalho, 428. ETag velho, 412.
 - Preservar propriedades que o serviço não entende. Se não conseguir preservar, 409 em vez de sobrescrever.
 - Não alterar UID nem mover entre calendários. Mover é criar no destino e apagar na origem, com dois registros de audit.
-- Não aceitar `RRULE` cru na v1. Edição de série só na v1.1, com `scope` explícito.
+- Aceitar só o subconjunto do ADR-004 (`FREQ`, `INTERVAL`, `COUNT`/`UNTIL`, `BYDAY`) e recusar `RDATE` e `RANGE=THISANDFUTURE` com 422. Edição de série só na v1.1, com `scope` explícito.
 - Incrementar `SEQUENCE` e atualizar `LAST-MODIFIED` sem perder o histórico do evento.
 
 ### 3.4 Rotação e revogação
@@ -235,10 +235,10 @@ Se um segredo for encontrado no código, apontar arquivo e linha, nunca repetir 
 | Item | Regra |
 |---|---|
 | Corpo da requisição | Até 64 KiB. Acima, 413, sem ler o restante |
-| Resposta | Até 1 MiB. Acima, 500 e pedir janela menor; nunca truncar |
+| Resposta | Até 1 MiB. Acima, 422 `RESULTADO_MUITO_GRANDE` e pedir janela menor; nunca truncar. 500 fica para falha inesperada. |
 | Cabeçalhos | Até 8 KiB no total e 50 campos. Acima, 431 |
 | URL e query | Até 2 KiB; query com parâmetros em allowlist |
-| JSON | UTF-8 válido, profundidade máxima de 5, sem chave duplicada, sem campo desconhecido, sem coerção de tipo. Violação, 422; UTF-8 inválido, 400 |
+| JSON | UTF-8 válido, profundidade máxima de 5, sem chave duplicada, sem campo desconhecido, sem coerção de tipo. JSON malformado/UTF-8 inválido: 400 `REQUISICAO_INVALIDA`; campo desconhecido ou valor inválido: 400 `VALIDACAO_FALHOU`; fuso inválido: 422 `FUSO_INVALIDO`. |
 | Content-Type | `application/json` nas escritas. Outro tipo, 415 |
 | Métodos | Allowlist por rota. `GET` não tem corpo; `TRACE`, `OPTIONS` e métodos desconhecidos recebem 405 |
 | Transferência | `Content-Length` obrigatório; rejeitar `Transfer-Encoding` ou a combinação dos dois com 400; fechar a conexão |
@@ -250,10 +250,10 @@ Se um segredo for encontrado no código, apontar arquivo e linha, nunca repetir 
 | Datas | ISO 8601 com deslocamento explícito ou `Z`; dia inteiro com `VALUE=DATE`; fim maior que início; duração máxima de 366 dias; ano entre 1970 e 2100 |
 | Fuso | Nome IANA validado por `zoneinfo`. Padrão proposto `America/Sao_Paulo` (D1 do `01-spec`) |
 | Período de consulta | Até 90 dias por chamada, conforme F2. Acima, 400 |
-| Volume | Até 1.000 eventos por resposta. Acima, 400 ou 422 pedindo janela menor |
+| Volume | Até 1.000 eventos por resposta. Acima, 422 `RESULTADO_MUITO_GRANDE` pedindo janela menor |
 | Alarmes | 0 a 5, de 0 a 40.320 minutos antes |
-| Convidados, organizador, anexo | Rejeitar com 422. Estão fora do escopo e podem disparar e-mail ou busca externa |
-| Recorrência | Leitura expande `RRULE`, `EXDATE` e exceções. Escrita com `RRULE` cru é rejeitada na v1; na v1.1, parser próprio com allowlist de `FREQ`, `INTERVAL`, `COUNT`, `UNTIL` e `BYDAY` |
+| Convidados, organizador, anexo | Criação: 400 `VALIDACAO_FALHOU` (campo não aceito). Edição/exclusão de evento existente com `ATTENDEE`, `ORGANIZER` ou `ATTACH`: 409 `EDICAO_BLOQUEADA`. Estão fora do escopo e podem disparar e-mail ou busca externa |
+| Recorrência | Leitura expande `RRULE`, `EXDATE` e exceções. Escrita na v1 aceita o subconjunto do ADR-004 (`FREQ`, `INTERVAL`, `COUNT`/`UNTIL`, `BYDAY`); `RDATE` e `RECURRENCE-ID;RANGE=THISANDFUTURE` retornam 422. v1.1 só amplia com decisão nova. |
 | Idempotência | `Idempotency-Key` de 8 a 128 caracteres, guardada por 24 h. Mesma chave e mesmo corpo devolvem a mesma resposta; corpo diferente, 409 |
 | SQL | Toda consulta parametrizada. Nada de interpolação de string com alias, UID, filtro ou data |
 | XML da Apple | Até 5 MiB; rejeitar `DOCTYPE` e `ENTITY`; extrair só propriedades conhecidas; usar `defusedxml` se estiver disponível |
@@ -281,7 +281,7 @@ O `.ics` é gerado por um serializador central. Nada de concatenar texto do usu�
 | Propriedade desconhecida no `.ics` original | Preservar. Se o parser não conseguir preservar, 409 em vez de sobrescrever |
 | Evento recorrente | Leitura expande; edição e exclusão exigem `scope` explícito, na v1.1. Sem isso, 409 |
 | ETag velho | 412; reler e refazer a decisão |
-| UID ou calendário diferente no corpo | 422 |
+| UID ou calendário diferente no corpo | 400 `VALIDACAO_FALHOU` |
 | Evento maior que o limite | 413 |
 | Evento não encontrado | 404 |
 
