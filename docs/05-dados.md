@@ -228,16 +228,23 @@ Descartados de propósito, e por quê:
 ## 5. Invariantes e gatilhos
 
 ```sql
--- auditoria não se edita. A única exceção é a transição pending -> unknown
--- que o boot faz quando o processo caiu no meio de uma escrita (03 §6).
--- Todas as colunas são conferidas com IS (NULL-safe): só `resultado` muda.
--- Correção de 11/12: a versão anterior conferia quatro colunas e deixava
--- passar `UPDATE ... SET resultado='unknown', http_status=201`.
+-- auditoria não se edita. A única transição permitida é `pending` -> desfecho
+-- (`success`, `failed` ou `unknown`): é o que o fluxo real faz depois da Apple
+-- (03 §6) e o que o boot faz quando o processo caiu no meio de uma escrita.
+-- Identidade e conteúdo original ficam congelados: cada coluna é conferida com
+-- IS (comparação segura para NULL) e qualquer diferença trava o UPDATE.
+-- Só `resultado` e as colunas de desfecho (`depois`, `http_status`,
+-- `apple_status`, `etag`, `erro_codigo`, `duracao_ms`) podem ser gravadas junto,
+-- porque o fechamento acontece num único UPDATE (02 §6.1).
+-- Proibido: `success` -> `failed`, `failed` -> `success`, e qualquer UPDATE em
+-- linha já fechada (OLD.resultado precisa ser 'pending').
+-- Correção de 11/12: a versão anterior só aceitava `pending -> unknown`, o que
+-- impedia registrar o resultado final de qualquer escrita.
 CREATE TRIGGER audit_sem_update
 BEFORE UPDATE ON audit_log
 WHEN NOT (
         OLD.resultado = 'pending'
-    AND NEW.resultado = 'unknown'
+    AND NEW.resultado IN ('success', 'failed', 'unknown')
     AND NEW.audit_id        IS OLD.audit_id
     AND NEW.ts              IS OLD.ts
     AND NEW.categoria       IS OLD.categoria
@@ -248,16 +255,16 @@ WHEN NOT (
     AND NEW.recurso_tipo    IS OLD.recurso_tipo
     AND NEW.recurso_id      IS OLD.recurso_id
     AND NEW.calendar_id     IS OLD.calendar_id
-    AND NEW.http_status     IS OLD.http_status
-    AND NEW.apple_status    IS OLD.apple_status
-    AND NEW.etag            IS OLD.etag
+    AND NEW.alias           IS OLD.alias
+    AND NEW.uid             IS OLD.uid
+    AND NEW.antes           IS OLD.antes
     AND NEW.idempotency_key IS OLD.idempotency_key
-    AND NEW.erro_codigo     IS OLD.erro_codigo
-    AND NEW.duracao_ms      IS OLD.duracao_ms
+    AND NEW.prev_hash       IS OLD.prev_hash
 )
 BEGIN
-    SELECT RAISE(ABORT, 'audit_log e somente inclusao; so pending -> unknown');
+    SELECT RAISE(ABORT, 'audit_log e somente inclusao; so pending -> success/failed/unknown');
 END;
+
 
 -- exclusão de auditoria só dentro do purge, que marca a transação
 CREATE TRIGGER audit_delete_so_no_purge
@@ -288,7 +295,7 @@ Invariantes que o código garante e o QA testa:
 |---|---|
 | Nenhum segredo em tabela | `SELECT` em todas as colunas procurando o valor da senha de app e o token em texto; teste automatizado no CI |
 | Token só como hash | inserir token e conferir que o texto original não aparece em nenhuma coluna nem no arquivo do banco (`strings`) |
-| `audit_log` sem `UPDATE` | tentar `UPDATE` de `acao` e de `http_status` juntos e esperar `ABORT`; tentar só `pending` → `unknown` e esperar sucesso |
+| `audit_log` sem `UPDATE` | `pending` → `success`, `pending` → `failed` e `pending` → `unknown` passam; `acao` ou `antes` junto com o fechamento aborta; `success` → `failed`, `failed` → `success` e qualquer `UPDATE` em linha fechada abortam |
 | `raw_ics` volta idêntico | gravar, ler e comparar `sha256` do blob com o que veio da Apple |
 | Idempotência é por token | mesma chave, tokens diferentes, duas criações distintas |
 | Cache é descartável | apagar `resources` e `calendars`, religar: o scan completo reconstrói os ids (5.7) |
