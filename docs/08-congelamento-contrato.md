@@ -1,17 +1,17 @@
 # 08 - Fechamento do contrato (INI-43)
 
-**Base:** `04` no main `2e93a27`, mais as edições da INI-43. Só documentos foram alterados; nenhum código foi tocado. `pytest -q` segue verde.
+**Base:** `04` no main `2e93a27`, INI-43 integrada. O Líder aplicou as duas correções de código: `agenda/errors.py` fecha em 36 códigos e `health` usa `scopes=()`.
 
-**Veredito: congelado.** As oito ressalvas estão fechadas no contrato e as duas pendências de código foram resolvidas: `agenda/errors.py` fecha em 36 códigos e `/v1/health` é público, sem token.
+**Veredito: congelado.** As oito ressalvas estão fechadas no contrato e no código. Nenhuma exige decisão do usuário.
 
 ## 1. As oito ressalvas
 
 | # | Estado | O que ficou | Evidência |
 |---|---|---|---|
-| R1 | **fechada com ressalva** | Escopos `<recurso>:<alias>:<ação>` nos documentos de contrato/segurança (02-06); `04 §3` deixou de usar `read/write/delete` como escopo e passou a usar a ação; `audit:read` separado; saúde sem escopo. `00/01` usam linguagem de produto (ler/criar/apagar), não definem escopo. Código: `agenda/tokens.py` já é granular, mas `agenda/server.py:265` ainda registra health com `scopes=("read",)`. | `04 §2/§3`; `03` ADR-005; `06 §4`; `agenda/server.py:265` |
+| R1 | **fechada** | Escopos `<recurso>:<alias>:<ação>` nos documentos de contrato/segurança (02-06); `04 §3` deixou de usar `read/write/delete` como escopo e passou a usar a ação; `audit:read` separado; saúde sem escopo. Código: `agenda/tokens.py` é granular e `health` usa `scopes=()`. | `04 §2/§3`; `03` ADR-005; `06 §4`; `agenda/server.py:275` |
 | R2 | **fechada** | `If-Match` obrigatório: 428 ausente, 412 vencido; 409 não é mais usado para ETag e fica para série, edição bloqueada e idempotência. DELETE exige `If-Match` e `confirm_uid` no corpo; 400 se ausente/diferente. Convidados/anexo e série com overrides: 409 `EDICAO_BLOQUEADA`. | `04 §3/§4.10/§4.11/§5`; `02 §3.3/§5.3` |
 | R3 | **fechada** | v1 aceita RRULE simples (`FREQ`, `INTERVAL`, `COUNT`/`UNTIL`, `BYDAY`, `WKST=MO`) na criação; `RDATE` e `RANGE=THISANDFUTURE` retornam 422. Leitura promete só o que `recurring-ical-events` e `x-wr-timezone` cumprem; isso está no ADR-004. | `04 §4.3/§4.5/§5`; `02 §3.3/§5.1`; `03 §5.3/ADR-004` |
-| R4 | **fechada com ressalva** | Catálogo em 36 códigos (32 de negócio + 4 de transporte); `VALIDACAO_FALHOU` fica 400, `FUSO_INVALIDO` fica 422; entram 412, 415, 428, 431, 409 de edição e 503 de sobrecarga; `CONFLITO_VERSAO` sai. `agenda/errors.py` ainda tem o catálogo antigo. | `04 §5`; `02 §5.1`; `agenda/errors.py` |
+| R4 | **fechada** | Catálogo em 36 códigos (32 de negócio + 4 de transporte); `VALIDACAO_FALHOU` fica 400, `FUSO_INVALIDO` fica 422; entram 412, 415, 428, 431, 409 de edição e 503 de sobrecarga; `CONFLITO_VERSAO` sai. `agenda/errors.py` confere com o `04 §5`. | `04 §5`; `02 §5.1`; `agenda/errors.py` |
 | R5 | **fechada** | Auditoria com `target.alias/uid`, `to` exclusivo e `limit` 50/100; cursor por `audit_id` (único/estável), com fingerprint dos filtros na API; sem repetição/pulo com filtro fixo, purge é a única perda. Idempotência com PK `(chave, token_id, rota)`, corpo canônico e órfão `status=503` + `CONFIRMACAO_PENDENTE`, audit `unknown`. | `04 §4.9/§4.12`; `05 §3/§9/§10` |
 | R6 | **fechada** | `APPLE_INDISPONIVEL` só quando nada foi escrito; `CONFIRMACAO_PENDENTE` quando PUT/DELETE pode ter sido aplicado, com `uid`/`id` para consultar; Apple 412/404 preservados; 401/403 viram `CREDENCIAL_APPLE_INVALIDA`; fila cheia/circuito viram `SERVICO_SOBRECARGA`. | `04 §4.13/§5`; `03 §5.8` |
 | R7 | **fechada** | `meta` opcional; writes devolvem objeto completo; DELETE devolve removido + overrides; lembretes com `limit` 100/500 e `meta.total/has_more`; notas 8.000; rate 120/30; 1 MiB vira 422; cabeçalhos 8 KiB/50 e URL 2 KiB; timeout 35s/25s; health sem escopo. | `04 §1/§4.5-§4.11/§6`; `06 §3`; `02 §5.1` |
@@ -60,14 +60,19 @@
 - **Idempotência:** PK `(chave, token_id, rota)`; corpo canônico; órfão de crash é `status=503` + `CONFIRMACAO_PENDENTE`, nunca `failed` (não cabe em `status INTEGER`).
 - **Apple:** 412→412, 404→404, 401/403→`CREDENCIAL_APPLE_INVALIDA`; escrita ambígua→`CONFIRMACAO_PENDENTE`; `APPLE_INDISPONIVEL` só quando nada foi escrito.
 
-## 5. Pendências de código (não mudam o contrato)
+## 5. Estado do código
 
-| Dono | Item | Correção |
-|---|---|---|
-| Back | `agenda/server.py:278` | **resolvido**: health com `scopes=()` e **público, sem token**. O healthcheck do container não tem como carregar token, então a rota fica fora da autenticação por allowlist explícita (`ROTAS_SEM_ESCOPO`), e não "aceitando qualquer token". |
-| Back | `agenda/errors.py` | **resolvido**: 36 códigos, conferidos por script contra o §5; `CONFLITO_VERSAO` removido, `ETAG_DESATUALIZADO` aponta para `PRECONDICAO_FALHOU` (412) e `Conflict` virou 412. |
-| QA | testes de contrato | Cobrir 428/412/409/415/431/503, DELETE com `confirm_uid`, órfão de idempotência e cursor de audit. |
+As duas pendências da INI-43 foram fechadas: `agenda/errors.py` tem 36 códigos e `health` usa `scopes=()`. QA ainda deve cobrir 428/412/409/415/431/503, DELETE com `confirm_uid`, órfão de idempotência e cursor de audit; é cobertura, não bloqueio.
 
-**Leitura liberada:** INI-13/INI-17/INI-18 podem começar assim que o health for corrigido. **Escrita v1.1** só depois de `errors.py` e da implementação de 412/428/Apple. Nenhuma ressalva depende do usuário.
+## 6. INI-44 (ambiguidades fechadas)
 
-**Veredito final: congelado com ressalva.** Contrato fechado; restam duas correções de código (health e catálogo de erros), sem mudança de contrato.
+- `X-API-Version` removido: a versão é o prefixo `/v1`, sem header não validado.
+- `details` tem forma fixa por código (`04 §1.1`); fora da tabela, é omitido.
+- `X-Request-Id` do cliente é ignorado; o servidor sempre gera o `request_id`.
+- `CONFIRMACAO_PENDENTE` é terminal para a chave; consulta `details.id/uid` e só repete com chave nova após confirmar a ausência.
+- `04 §4.4` alinhado ao exemplo reduzido; `10-exemplos.md` atualizado.
+
+
+**Leitura liberada:** INI-13/INI-17/INI-18 podem começar. **Escrita v1.1** depende da implementação de 412/428/Apple, não de contrato. Nenhuma ressalva depende do usuário.
+
+**Veredito final: congelado.** Contrato fechado, código das ressalvas corrigido, sem pendência do usuário.

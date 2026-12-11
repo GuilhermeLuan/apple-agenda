@@ -2,7 +2,7 @@
 
 Base: `04-contrato-api.md` congelado. Todo exemplo usa somente rota, campo, código e mensagem que o contrato define. Onde o `04` não define um campo, ele não aparece aqui.
 
-Os `request_id` dos exemplos são ilustrativos: o servidor gera um novo a cada requisição.
+Os `request_id` dos exemplos são ilustrativos: o servidor sempre gera um novo a cada requisição e ignora o `X-Request-Id` do cliente.
 
 ## 0. Resumo das rotas de leitura
 
@@ -100,18 +100,17 @@ TOKEN_FILE="${AGENDA_TOKEN_FILE:-$HOME/.config/apple-agenda/token}"
 [ -r "$TOKEN_FILE" ] || { echo "token ilegível: $TOKEN_FILE" >&2; exit 1; }
 
 token="$(tr -d '\n' < "$TOKEN_FILE")"
-printf 'header = "Authorization: Bearer %s"\nheader = "X-API-Version: 1"\n' "$token" \
+printf 'header = "Authorization: Bearer %s"\n' "$token" \
   | curl --config - --silent --show-error "$@"
 ```
 
 Salve como `~/bin/agenda-curl`, `chmod 700`. Os exemplos abaixo usam `agenda-curl`.
 
-Todo `agenda-curl` abaixo envia estes dois cabeçalhos, além dos que aparecem no comando:
+Todo `agenda-curl` abaixo envia este cabeçalho, além dos que aparecem no comando:
 
 | Cabeçalho | Valor |
 |---|---|
 | `Authorization` | `Bearer <token do arquivo 600>` |
-| `X-API-Version` | `1` |
 
 O wrapper reserva o `stdin` para o `--config`. Envie corpo com `--data-binary @arquivo`, nunca com `--data @-`.
 
@@ -353,7 +352,7 @@ O cursor é opaco e ordena por `audit_id DESC`. Use `next_cursor` na próxima ch
 
 ## 3. Erros
 
-Todo erro usa o envelope `{"ok": false, "error": {"code", "message", "details"?}, "request_id"}`. `details` é opcional; quando o `04` não define o conteúdo, o exemplo omite.
+Todo erro usa o envelope `{"ok": false, "error": {"code", "message", "details"?}, "request_id"}`. `details` é opcional e, quando presente, segue a tabela do `04 §1.1`: objeto plano, chaves fixas por código, sem valor cru. Erro fora da tabela omite `details`.
 
 ### 3.1 `401 TOKEN_INVALIDO`
 
@@ -579,10 +578,10 @@ Se o cliente perdeu a resposta por timeout e não sabe o status, repita com a **
 
 `503 CONFIRMACAO_PENDENTE` é o caso ambíguo: o `PUT` à Apple pode ter sido aplicado. O servidor não repete sozinho. Antes de repetir:
 
-1. Se o corpo do erro trouxer `details.id` ou `details.uid`, use esse identificador.
+1. Use `details.id` e `details.uid`; um deles pode ser `null`.
 2. Consulte `GET /v1/events/{id}` (ou a janela) e confira `uid`, `title` e `start`.
 3. Se o evento existir, a escrita foi aplicada: encerre, sem repetir.
-4. Se não existir, repita com uma **chave nova**. A chave anterior está terminal em `503` e só devolveria o mesmo erro.
+4. Se não existir, repita com uma **chave nova**. A chave anterior está terminal em `503` e só devolveria o mesmo erro; não a reuse.
 
 Conferir o `id` antes de repetir evita um segundo evento com outro `UID`. O `If-None-Match: *` que o servidor envia à Apple protege o `UID` gerado; o contrato não promete deduplicação por título ou horário. `412 PRECONDICAO_FALHOU` em `POST` indica colisão de `UID`: leia de novo e não sobrescreva.
 

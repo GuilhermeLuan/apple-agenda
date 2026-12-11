@@ -276,21 +276,21 @@ Senha da Apple nunca vai para SQLite, log, resposta ou argumento de linha de com
 Sucesso:
 
 ```json
-{"ok": true, "data": {}, "meta": {}, "request_id": "req_01J..."}
+{"ok": true, "data": {}, "request_id": "req_01J..."}
 ```
 
 Erro:
 
 ```json
-{"ok": false, "error": {"code": "JANELA_EXCEDIDA", "message": "O período máximo por consulta é de 90 dias.", "details": {}}, "request_id": "req_01J..."}
+{"ok": false, "error": {"code": "JANELA_EXCEDIDA", "message": "O período máximo por consulta é de 90 dias.", "details": {"from": "2026-01-01", "to": "2026-06-01", "dias": 151}}, "request_id": "req_01J..."}
 ```
 
 | Regra | Decisão |
 |---|---|
 | Versão | Caminho `/v1`; mudança incompatível cria `/v2` |
 | Evolução | Campo novo é aditivo e opcional; campo removido só em versão maior |
-| Cabeçalhos | `Content-Type: application/json; charset=utf-8`, `X-API-Version: 1` |
-| `request_id` | Gerado pelo servidor; aceita `X-Request-Id` do cliente; aparece na auditoria |
+| Cabeçalhos | `Content-Type: application/json; charset=utf-8` |
+| `request_id` | Gerado pelo servidor; ignora `X-Request-Id` do cliente; aparece na auditoria |
 | Erro | `code` estável para máquina, `message` em pt-BR para humano, `details` sem segredo |
 | Datas | ISO 8601 com offset ou `Z`; dia inteiro em `YYYY-MM-DD` |
 | Nulos | Campo opcional ausente é omitido; campo anulável (ex.: `location`) vem como `null` |

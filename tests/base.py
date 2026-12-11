@@ -91,8 +91,6 @@ class ClienteHTTP:
         corpo = b"" if json is None else _json.dumps(json).encode("utf-8")
         cabecalhos = {
             "Accept": "application/json",
-            "X-API-Version": "1",
-            "X-Request-Id": f"req_qa_{uuid.uuid4().hex[:12]}",
             "Connection": "close",
         }
         if self.token:
