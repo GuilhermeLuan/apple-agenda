@@ -95,11 +95,11 @@ class BancoTestCase(unittest.TestCase):
 
 class TestEsquema(BancoTestCase):
     def test_migracao_aplicada_uma_vez(self) -> None:
-        self.assertEqual(self.versao, 1)
-        self.assertEqual(current_version(self.conn), 1)
-        self.assertEqual(init_db(self.conn), 1)
+        self.assertEqual(self.versao, 2)
+        self.assertEqual(current_version(self.conn), 2)
+        self.assertEqual(init_db(self.conn), 2)
         total = self.conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0]
-        self.assertEqual(total, 1)
+        self.assertEqual(total, 2)
 
     def test_quick_check_ok(self) -> None:
         self.assertEqual(self.conn.execute("PRAGMA quick_check").fetchone()[0], "ok")
@@ -141,7 +141,7 @@ class TestEsquema(BancoTestCase):
 
         self.assertEqual(rollback_to(self.conn), 0)
         self.assertEqual(current_version(self.conn), 0)
-        self.assertEqual(init_db(self.conn), 1)
+        self.assertEqual(init_db(self.conn), 2)
         self.assertEqual(esquema(self.conn), esquema(outro))
 
 
@@ -165,18 +165,33 @@ class TestAuditoria(BancoTestCase):
         ).fetchone()
         self.assertEqual(linha[0], "unknown")
 
-    def test_pending_para_success_aborta(self) -> None:
+    def test_pending_para_success_passa(self) -> None:
+        """Migração 002: fechar o resultado é o fluxo normal da auditoria."""
+        audit_id = self.auditoria(resultado="pending")
+        self.conn.execute(
+            "UPDATE audit_log SET resultado = 'success', http_status = 201 "
+            "WHERE audit_id = ?",
+            (audit_id,),
+        )
+        linha = self.conn.execute(
+            "SELECT resultado, http_status FROM audit_log WHERE audit_id = ?", (audit_id,)
+        ).fetchone()
+        self.assertEqual(tuple(linha), ("success", 201))
+
+    def test_fechar_nao_muda_coluna_de_identidade(self) -> None:
         audit_id = self.auditoria(resultado="pending")
         with self.assertRaises(sqlite3.IntegrityError):
             self.conn.execute(
-                "UPDATE audit_log SET resultado = 'success' WHERE audit_id = ?", (audit_id,)
+                "UPDATE audit_log SET resultado = 'unknown', acao = 'event.delete' "
+                "WHERE audit_id = ?",
+                (audit_id,),
             )
 
-    def test_pending_pode_mudar_outra_coluna(self) -> None:
-        audit_id = self.auditoria(resultado="pending")
+    def test_fechar_nao_muda_snapshot_anterior(self) -> None:
+        audit_id = self.auditoria(resultado="pending", antes="{\"title\":\"A\"}")
         with self.assertRaises(sqlite3.IntegrityError):
             self.conn.execute(
-                "UPDATE audit_log SET resultado = 'unknown', http_status = 201 "
+                "UPDATE audit_log SET resultado = 'unknown', antes = NULL "
                 "WHERE audit_id = ?",
                 (audit_id,),
             )
@@ -289,18 +304,20 @@ class TestMigracao(BancoTestCase):
         storage_db.MIGRATIONS_DIR = migracoes
         self.addCleanup(setattr, storage_db, "MIGRATIONS_DIR", original)
 
+        novo = connect(self.dir / "quebrado.db")
+        self.addCleanup(novo.close)
         with self.assertRaises(SchemaError) as erro:
-            init_db(self.conn)
+            init_db(novo)
         self.assertIn("002", str(erro.exception))
-        self.assertEqual(current_version(self.conn), 1)
-        self.assertNotIn("meio", nomes(self.conn, "table"))
+        self.assertEqual(current_version(novo), 1)
+        self.assertNotIn("meio", nomes(novo, "table"))
 
     def test_rollback_recusa_com_auditoria(self) -> None:
         self.auditoria()
         with self.assertRaises(SchemaError) as erro:
             rollback_to(self.conn)
         self.assertIn("audit_log", str(erro.exception))
-        self.assertEqual(current_version(self.conn), 1)
+        self.assertEqual(current_version(self.conn), 2)
 
 
 class TestBackup(BancoTestCase):
@@ -314,7 +331,7 @@ class TestBackup(BancoTestCase):
         self.addCleanup(copia.close)
         self.assertEqual(copia.execute("PRAGMA quick_check").fetchone()[0], "ok")
         self.assertEqual(copia.execute("SELECT COUNT(*) FROM calendars").fetchone()[0], 1)
-        self.assertEqual(current_version(copia), 1)
+        self.assertEqual(current_version(copia), 2)
 
     def test_backup_recusa_sobrescrever(self) -> None:
         destino = self.dir / "backup.db"
