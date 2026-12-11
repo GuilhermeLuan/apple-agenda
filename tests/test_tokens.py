@@ -142,6 +142,11 @@ def test_emitir_grava_hash_e_devolve_claro_uma_vez(conn):
     assert info.escopos == ("events:pessoal:read",)
 
 
+def test_repr_de_tokenemitido_nao_vaza_claro(conn):
+    emitido = emitir(conn, "qa", ["events:trabalho:read"])
+    assert emitido.token not in repr(emitido)
+
+
 def test_token_em_claro_nao_aparece_em_nenhuma_coluna(conn):
     emitido = emitir(conn, "qa", ["events:trabalho:read"])
 

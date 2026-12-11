@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 PREFIXO = "oaa_v1_"
@@ -60,7 +60,7 @@ class TokenInfo:
 @dataclass(frozen=True)
 class TokenEmitido:
     token_id: str
-    token: str  # em claro, exibido uma única vez
+    token: str = field(repr=False)  # em claro, exibido uma única vez
     agente: str
     escopos: tuple[str, ...]
     expira_em: str
