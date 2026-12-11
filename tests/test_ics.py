@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -11,7 +12,7 @@ from icalendar import Calendar, Event, vRecur
 
 from agenda.errors import RECORRENCIA_NAO_SUPORTADA, VALIDACAO_FALHOU, ValidationError
 from agenda.ics import EventoICS, RecorrenciaNaoSuportada, gerar_evento, parse_evento
-from agenda.timezones import FusoInvalido
+from agenda.timezones import FusoInvalido, para_fuso, para_utc, resolver_fuso
 
 UTC = timezone.utc
 
@@ -194,8 +195,8 @@ def test_simples_converte_para_utc_e_desdobra_linha():
 def test_dia_inteiro_fim_exclusivo_sem_hora():
     evento = parse_evento(DIA_INTEIRO)
     assert evento.dia_inteiro is True
-    assert evento.inicio_utc == datetime(2026, 12, 20, tzinfo=UTC)
-    assert evento.fim_utc == datetime(2026, 12, 22, tzinfo=UTC)
+    assert evento.inicio_utc == date(2026, 12, 20)
+    assert evento.fim_utc == date(2026, 12, 22)
     gerado = gerar_evento(evento)
     assert b"DTSTART;VALUE=DATE:20261220" in gerado
     assert b"DTEND;VALUE=DATE:20261222" in gerado
@@ -351,8 +352,11 @@ def test_nada_de_data_ingenua_saindo_do_modulo():
                   DST_BURACO, DST_AMBIGUO, FLUTUANTE, _calendario_gerado(),
                   _calendario_gerado(com_recurrence_id=True)):
         evento = parse_evento(bruto)
-        assert evento.inicio_utc.tzinfo is not None, bruto[:40]
-        assert evento.fim_utc.tzinfo is not None, bruto[:40]
+        for campo in (evento.inicio_utc, evento.fim_utc):
+            if isinstance(campo, datetime):
+                assert campo.tzinfo is not None, bruto[:40]
+            else:
+                assert evento.dia_inteiro, bruto[:40]
         for exdate in evento.exdates:
             if isinstance(exdate, datetime):
                 assert exdate.tzinfo is not None, bruto[:40]
@@ -379,3 +383,114 @@ def test_exdate_de_dia_inteiro_continua_data():
     assert evento.exdates == (date(2026, 12, 21),)
     devolta = parse_evento(gerar_evento(evento))
     assert devolta.exdates == (date(2026, 12, 21),)
+
+
+# --- fixtures do QA (INI-6): usar o material real, não inventar ----------
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _fixture(nome: str) -> bytes:
+    return (FIXTURES / nome).read_bytes()
+
+
+def _vevent_isolado(bruto: bytes, indice: int = 0) -> bytes:
+    """Calendário só com um VEVENT da fixture (para ler a ocorrência do override)."""
+    cal = Calendar.from_ical(bruto)
+    eventos = list(cal.walk("VEVENT"))
+    novo = Calendar()
+    novo.add("PRODID", "-//teste//isolado//PT-BR")
+    novo.add("VERSION", "2.0")
+    for componente in cal.subcomponents:
+        if componente.name == "VTIMEZONE":
+            novo.add_component(componente)
+    novo.add_component(eventos[indice])
+    return novo.to_ical()
+
+
+def test_fixture_tzid_sao_paulo_vira_utc():
+    evento = parse_evento(_fixture("simples_com_tzid_sao_paulo.ics"))
+    assert evento.uid == "qa-fixture-simples-tzid-0001"
+    assert evento.inicio_utc == datetime(2026, 3, 10, 12, tzinfo=UTC)
+    assert evento.fim_utc == datetime(2026, 3, 10, 13, tzinfo=UTC)
+    assert evento.titulo == "Reunião de teste"
+    assert evento.local == "Sala de teste"
+
+
+def test_fixture_dia_inteiro_volta_como_date_sem_hora():
+    evento = parse_evento(_fixture("dia_inteiro.ics"))
+    assert evento.dia_inteiro is True
+    assert evento.inicio_utc == date(2026, 3, 10)
+    assert evento.fim_utc == date(2026, 3, 11)
+    assert not isinstance(evento.inicio_utc, datetime)
+    gerado = gerar_evento(evento)
+    assert b"DTSTART;VALUE=DATE:20260310" in gerado
+    assert b"T000000" not in gerado
+    assert parse_evento(gerado).inicio_utc == date(2026, 3, 10)
+
+
+def test_fixture_escaping_de_titulo_e_local():
+    evento = parse_evento(_fixture("titulo_com_escaping.ics"))
+    assert evento.titulo == "Reunião de teste, pauta; revisão \\ final"
+    assert evento.local == "Sala de teste, prédio B; 2º andar"
+    assert "virgula, ponto e virgula; e barra invertida \\" in evento.nota
+
+
+def test_fixture_descricao_com_quebra_de_linha():
+    evento = parse_evento(_fixture("descricao_com_quebra_de_linha.ics"))
+    assert evento.nota == "Primeira linha.\nSegunda linha.\nTerceira linha."
+
+
+def test_fixture_vtimezone_berlim():
+    evento = parse_evento(_fixture("vtimezone_europa_berlim.ics"))
+    assert evento.inicio_utc == datetime(2026, 7, 15, 7, tzinfo=UTC)
+
+
+def test_fixture_dst_europeu_mantem_0900_local():
+    bruto = _fixture("serie_semanal_europa_atravessa_dst.ics")
+    evento = parse_evento(bruto)
+    # 23/03/2026 ainda é CET (+01:00): 09:00 local = 08:00Z.
+    assert evento.inicio_utc == datetime(2026, 3, 23, 8, tzinfo=UTC)
+
+    fuso = resolver_fuso("Europe/Berlin", Calendar.from_ical(bruto))
+    antes = datetime(2026, 3, 23, 9)
+    depois = datetime(2026, 4, 13, 9)
+    # Hora local continua 09:00; o offset muda de +01:00 para +02:00.
+    assert para_utc(antes, fuso) == datetime(2026, 3, 23, 8, tzinfo=UTC)
+    assert para_utc(depois, fuso) == datetime(2026, 4, 13, 7, tzinfo=UTC)
+    assert para_fuso(para_utc(antes, fuso), fuso).hour == 9
+    assert para_fuso(para_utc(depois, fuso), fuso).hour == 9
+
+
+def test_fixture_mensal_dia_31_preserva_regra():
+    evento = parse_evento(_fixture("mensal_dia_31.ics"))
+    # O icalendar reordena as partes da RRULE (COUNT antes de BYMONTHDAY):
+    # comparamos a regra pela semântica, não pelo texto original.
+    assert vRecur.from_ical(evento.rrule) == vRecur.from_ical(
+        "FREQ=MONTHLY;BYMONTHDAY=31;COUNT=6"
+    )
+    assert "FREQ=MONTHLY" in evento.rrule
+    assert "BYMONTHDAY=31" in evento.rrule
+    devolta = parse_evento(gerar_evento(evento))
+    assert devolta.rrule == evento.rrule
+    assert devolta.inicio_utc == evento.inicio_utc
+
+
+def test_fixture_override_tem_recurrence_id_e_horario_novo():
+    override = parse_evento(_vevent_isolado(_fixture("serie_semanal_com_override.ics"), 1))
+    assert override.recurrence_id == datetime(2026, 3, 16, 13, tzinfo=UTC)
+    assert override.inicio_utc == datetime(2026, 3, 16, 18, tzinfo=UTC)
+    assert override.titulo == "Reunião de teste remarcada"
+    devolta = parse_evento(gerar_evento(override))
+    assert devolta.recurrence_id == override.recurrence_id
+    assert devolta.inicio_utc == override.inicio_utc
+
+
+def test_fixture_ocorrencia_cancelada_marca_status():
+    bruto = _fixture("serie_semanal_com_ocorrencia_cancelada.ics")
+    mestre = parse_evento(bruto)
+    assert mestre.status is None
+    cancelada = parse_evento(_vevent_isolado(bruto, 1))
+    assert cancelada.status == "CANCELLED"
+    gerado = gerar_evento(cancelada)
+    assert b"STATUS:CANCELLED" in gerado
+    assert parse_evento(gerado).status == "CANCELLED"

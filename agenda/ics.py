@@ -44,8 +44,8 @@ class RecorrenciaNaoSuportada(AppError):
 @dataclass(frozen=True)
 class EventoICS:
     uid: str
-    inicio_utc: datetime
-    fim_utc: datetime
+    inicio_utc: datetime | date
+    fim_utc: datetime | date
     dia_inteiro: bool = False
     flutuante: bool = False
     titulo: str = ""
@@ -189,17 +189,19 @@ def _extrair(ve: Event, cal: Calendar, fuso) -> EventoICS:
     )
 
 
-def _converter(prop, cal: Calendar, fuso) -> tuple[datetime, bool, bool]:
-    """Devolve (utc, dia_inteiro, flutuante). Data pura vira 00:00 UTC."""
+def _converter(prop, cal: Calendar, fuso) -> tuple[datetime | date, bool, bool]:
+    """Devolve (valor, dia_inteiro, flutuante).
+
+    Data pura (VALUE=DATE) volta como `date`, sem hora: é o que o contrato
+    entrega em dia inteiro e evita ganhar/perder um dia na conversão.
+    """
     valor = prop.dt
     tzid = prop.params.get("TZID") if getattr(prop, "params", None) else None
     if isinstance(valor, datetime):
         convertido = _converter_valor(valor, prop, cal, fuso)
         flutuante = valor.tzinfo is None and not tzid
         return convertido, False, flutuante
-    convertido = _converter_valor(valor, prop, cal, fuso)
-    inicio = datetime.combine(convertido, time(0, 0), tzinfo=UTC)
-    return inicio, True, False
+    return _converter_valor(valor, prop, cal, fuso), True, False
 
 
 def _converter_valor(valor, prop, cal: Calendar, fuso) -> date | datetime:
