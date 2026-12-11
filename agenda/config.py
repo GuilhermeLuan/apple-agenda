@@ -8,6 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agenda.errors import ConfigError
+from agenda.segredo import checar_permissao_arquivo
 
 NIVEIS_LOG = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 AMBIENTES = {"dev", "prod"}
@@ -39,6 +40,12 @@ def load_settings(env_file: Path | None = None) -> Settings:
     arquivo = _resolver_arquivo(env_file)
     valores: dict[str, str] = {}
     if arquivo is not None:
+        # Arquivo indicado de propósito é o arquivo de segredo de produção:
+        # exige 600 e diretório 700. O `.env` implícito do desenvolvimento não
+        # carrega a senha e serve só para porta e caminhos.
+        explicito = env_file is not None or bool(os.environ.get("AGENDA_ENV_FILE"))
+        if explicito:
+            checar_permissao_arquivo(arquivo)
         valores.update(_ler_arquivo(arquivo))
 
     def obter(chave: str, padrao: str | None = None) -> str | None:
