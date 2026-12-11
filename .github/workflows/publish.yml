@@ -2,7 +2,7 @@ name: publish-image
 
 # Publica a imagem no GitHub Container Registry (ghcr.io), pacote público.
 # Roda em tag de versão e em disparo manual. Não roda em todo push de main
-# porque, nesta fase, ainda não existe código de aplicação para empacotar.
+# para não publicar imagem a cada commit.
 
 on:
   push:
@@ -35,8 +35,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Instalar dependências fixadas
-        run: pip install -r requirements.txt
+      - name: Instalar dependências fixadas e ferramentas de teste
+        run: pip install -r requirements.txt pytest
 
       - name: Checar dependências contra vulnerabilidades conhecidas
         run: |
@@ -44,21 +44,11 @@ jobs:
           # regra B7 de 02-seguranca.md: falha fecha o pipeline
           pip-audit -r requirements.txt
 
-      - name: Compilar o pacote (quando existir)
-        run: |
-          if [ -d agenda ]; then
-            python -m compileall -q agenda
-          else
-            echo "sem agenda/ ainda: fase de planejamento, nada a compilar"
-          fi
+      - name: Compilar o pacote
+        run: python -m compileall -q agenda
 
-      - name: Testes (quando existirem)
-        run: |
-          if [ -d tests ]; then
-            python -m unittest discover -s tests -v
-          else
-            echo "sem tests/ ainda"
-          fi
+      - name: Testes
+        run: python -m pytest -q
 
   build:
     name: Build e publicação

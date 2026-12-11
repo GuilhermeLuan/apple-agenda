@@ -15,8 +15,8 @@ name: apple-agenda
 services:
   api:
     # imagem publicada pelo CI em .github/workflows/publish.yml
-    # troque SEU_USUARIO pelo dono do repositório, ou defina AGENDA_IMAGE no ambiente
-    image: ${AGENDA_IMAGE:-ghcr.io/SEU_USUARIO/apple-agenda:latest}
+    # imagem pública publicada pelo workflow em tag de versão; fixe a versão em produção
+    image: ${AGENDA_IMAGE:-ghcr.io/guilhermeluan/apple-agenda:0.1.0}
 
     build:
       context: .

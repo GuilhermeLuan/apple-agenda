@@ -29,12 +29,19 @@ erro exige issue e aviso ao Arquiteto antes do merge.
 python3 -m pytest -q          # suíte de testes, sem rede e sem Apple
 ```
 
-Subir o serviço fora do container, com a senha de app em variável de ambiente:
+Subir o serviço fora do container, com a senha de app em arquivo `600` (nunca
+no comando, para não ficar no histórico do shell):
 
 ```bash
-APPLE_ID=seu@id.com APPLE_APP_PASSWORD='xxxx-xxxx-xxxx-xxxx' python3 -m agenda
+cp .env.example /etc/apple-agenda/apple-agenda.env
+chmod 600 /etc/apple-agenda/apple-agenda.env
+$EDITOR /etc/apple-agenda/apple-agenda.env   # preencha APPLE_ID e APPLE_APP_PASSWORD
+
+AGENDA_ENV_FILE=/etc/apple-agenda/apple-agenda.env python3 -m agenda
 curl -s http://127.0.0.1:8787/v1/health
 ```
+
+O serviço recusa subir se o arquivo tiver permissão mais larga que `600`.
 
 A senha nunca vai para log, resposta, `argv` do processo nem repositório. Em
 produção ela fica em `/etc/apple-agenda/apple-agenda.env`, com permissão `600`,
