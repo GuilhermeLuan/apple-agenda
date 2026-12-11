@@ -6,6 +6,7 @@ Contrato: `docs/05-dados.md` §3 (DDL), §5 (invariantes), §6 (migração) e
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -40,16 +41,39 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
 
     `isolation_level=None` deixa o controle de transação explícito no código:
     quem escreve abre `BEGIN IMMEDIATE`/`COMMIT` de propósito.
+
+    O arquivo, o `-wal` e o `-shm` nascem `0600` (03 §6, S23). O `sqlite3` cria
+    os três com a permissão padrão do processo, que com `umask 022` é `0644`;
+    por isso o `chmod` acontece aqui, e não no instalador.
     """
     caminho = str(db_path)
+    arquivo: Path | None = None
     if caminho != ":memory:" and not caminho.startswith("file:"):
-        Path(caminho).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        arquivo = Path(caminho).expanduser()
+        arquivo.parent.mkdir(parents=True, exist_ok=True)
 
     conn = sqlite3.connect(caminho, isolation_level=None)
     conn.row_factory = sqlite3.Row
     for pragma, valor in _PRAGMAS:
         conn.execute(f"PRAGMA {pragma} = {valor}")
+    if arquivo is not None:
+        # o PRAGMA journal_mode=WAL já cria `-wal` e `-shm` nesta conexão
+        protege_arquivos(arquivo)
     return conn
+
+
+def protege_arquivos(caminho: str | Path) -> None:
+    """Fecha em `0600` o banco e os auxiliares do WAL que existirem.
+
+    Roda no `connect()` e no fim do `backup()`: sem isso, com `umask 022`,
+    `agenda.db`, `agenda.db-wal`, `agenda.db-shm` e o backup saem `0644`.
+    """
+    base = Path(caminho)
+    for alvo in (base, Path(f"{base}-wal"), Path(f"{base}-shm")):
+        try:
+            os.chmod(alvo, 0o600)
+        except FileNotFoundError:
+            continue
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -124,6 +148,7 @@ def backup(conn: sqlite3.Connection, destino: str | Path) -> None:
         resultado = copia.execute("PRAGMA quick_check").fetchone()[0]
         if resultado != "ok":
             raise SchemaError(f"backup corrompido ({resultado}) em {destino}")
+        protege_arquivos(destino)
     except BaseException:
         copia.close()
         destino.unlink(missing_ok=True)

@@ -108,15 +108,21 @@ CREATE INDEX idx_audit_ts           ON audit_log (ts);
 CREATE INDEX idx_audit_categoria_ts ON audit_log (categoria, ts);
 CREATE INDEX idx_idem_expira        ON idempotency (expira_em);
 
--- auditoria não se edita. A única exceção é a transição pending -> unknown
--- que o boot faz quando o processo caiu no meio de uma escrita (03 §6).
--- Só `resultado` pode mudar: todas as outras colunas são conferidas com IS
--- (comparação segura para NULL) e qualquer diferença trava o UPDATE.
+-- auditoria não se edita. A única transição permitida é `pending` -> desfecho
+-- (`success`, `failed` ou `unknown`): é o que o fluxo real faz depois da Apple
+-- (03 §6) e o que o boot faz quando o processo caiu no meio.
+-- Identidade e conteúdo original ficam congelados: cada coluna é conferida com
+-- IS (comparação segura para NULL) e qualquer diferença trava o UPDATE.
+-- Só `resultado` e as colunas de desfecho (`depois`, `http_status`,
+-- `apple_status`, `etag`, `erro_codigo`, `duracao_ms`) podem ser gravadas junto,
+-- porque o fechamento acontece num único UPDATE (02 §6.1).
+-- Proibido: `success` -> `failed`, `failed` -> `success`, e qualquer UPDATE em
+-- linha já fechada (OLD.resultado precisa ser 'pending').
 CREATE TRIGGER audit_sem_update
 BEFORE UPDATE ON audit_log
 WHEN NOT (
         OLD.resultado = 'pending'
-    AND NEW.resultado = 'unknown'
+    AND NEW.resultado IN ('success', 'failed', 'unknown')
     AND NEW.audit_id        IS OLD.audit_id
     AND NEW.ts              IS OLD.ts
     AND NEW.categoria       IS OLD.categoria
@@ -130,17 +136,11 @@ WHEN NOT (
     AND NEW.alias           IS OLD.alias
     AND NEW.uid             IS OLD.uid
     AND NEW.antes           IS OLD.antes
-    AND NEW.depois          IS OLD.depois
-    AND NEW.http_status     IS OLD.http_status
-    AND NEW.apple_status    IS OLD.apple_status
-    AND NEW.etag            IS OLD.etag
     AND NEW.idempotency_key IS OLD.idempotency_key
-    AND NEW.erro_codigo     IS OLD.erro_codigo
-    AND NEW.duracao_ms      IS OLD.duracao_ms
     AND NEW.prev_hash       IS OLD.prev_hash
 )
 BEGIN
-    SELECT RAISE(ABORT, 'audit_log e somente inclusao; so pending -> unknown');
+    SELECT RAISE(ABORT, 'audit_log e somente inclusao; so pending -> success/failed/unknown');
 END;
 
 -- exclusão de auditoria só dentro do purge, que marca a transação
