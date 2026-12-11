@@ -8,18 +8,12 @@ from typing import Any, Callable
 from urllib.parse import unquote
 
 from agenda.config import Settings
+from agenda.tokens import TokenInfo
 
 # Rotas que podem nascer sem escopo explícito (06-interfaces.md §4).
 ROTAS_SEM_ESCOPO = frozenset({"/v1/health"})
 
 _PARAM = re.compile(r"^[a-z_][a-z0-9_]{0,31}$")
-
-
-@dataclass(frozen=True)
-class TokenInfo:
-    token_id: str
-    agente: str
-    escopos: tuple[str, ...]
 
 
 @dataclass(frozen=True)

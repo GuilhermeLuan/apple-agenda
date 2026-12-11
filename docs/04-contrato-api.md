@@ -34,13 +34,29 @@ Envelope de erro:
 
 ## 2. Escopos
 
-| Escopo | Permite |
-|---|---|
-| `read` | Saúde, calendários, eventos, lembretes e auditoria |
-| `write` | Criar evento/lembrete, concluir lembrete e editar (v1.1) |
-| `delete` | Apagar evento (v1.1); **não** implica `write` |
+Formato: `<recurso>:<alias>:<ação>` (fonte: `02-seguranca.md` §3.2).
 
-Um token pode ter mais de um escopo. `delete` sem `write` apaga, mas não edita. Nome do agente na auditoria vem do token, nunca do corpo.
+| Parte | Valores |
+|---|---|
+| Recurso | `events`, `reminders` |
+| Alias | `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes` |
+| Ação | `read`, `create`, `update`, `delete` |
+
+Escopo separado: `audit:read`, só para token de operador.
+
+| Exemplo | Permite |
+|---|---|
+| `events:pessoal:read` | Ler o calendário Pessoal |
+| `events:trabalho:create` | Criar no Trabalho, sem ler os demais |
+| `events:faculdade:update` | Editar no Faculdade, sem apagar |
+| `events:estudos:delete` | Apagar no Estudos, com confirmação e ETag |
+| `reminders:lembretes:create` | Criar lembrete na lista Lembretes |
+| `audit:read` | Consultar o log de auditoria, somente leitura |
+
+Regras: default deny, sem `*`; presets de leitura (todos os `read`), escrita
+(`read` + `create` + `update`, **sem** `delete`) e exclusão (`delete` **e** `read`,
+porque apagar exige ETag). Ação sem escopo, ou alias fora do escopo, recebe 403;
+alias inexistente recebe 404. Nome do agente na auditoria vem do token, nunca do corpo.
 
 ## 3. Rotas
 
