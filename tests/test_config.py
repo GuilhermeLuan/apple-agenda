@@ -127,6 +127,22 @@ class LoadSettingsTeste(unittest.TestCase):
         self.assertNotIn("senha-falsa-de-teste", repr(cfg))
         self.assertNotIn("senha-falsa-de-teste", str(cfg))
 
+    def test_env_file_inexistente_falha(self) -> None:
+        os.environ.update(AMBIENTE_BASE)
+        os.environ["AGENDA_ENV_FILE"] = str(self.pasta / "nao-existe.env")
+        with self.assertRaises(ConfigError) as erro:
+            load_settings()
+        self.assertIn("AGENDA_ENV_FILE", str(erro.exception))
+
+    def test_env_file_indicado_e_lido(self) -> None:
+        arquivo = self.pasta / "real.env"
+        arquivo.write_text("AGENDA_PORT=9911\nAGENDA_LOG_LEVEL=WARNING\n", encoding="utf-8")
+        os.environ.update(AMBIENTE_BASE)
+        os.environ["AGENDA_ENV_FILE"] = str(arquivo)
+        cfg = load_settings()
+        self.assertEqual(cfg.port, 9911)
+        self.assertEqual(cfg.log_level, "WARNING")
+
     def test_linha_sem_igual_falha(self) -> None:
         arquivo = self.pasta / "quebrado.env"
         arquivo.write_text("APPLE_ID=x\nlinha sem igual\n", encoding="utf-8")
