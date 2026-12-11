@@ -1,0 +1,14 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//OpenBot QA//Agenda Fixtures//PT-BR
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:qa-fixture-escaping-0011
+DTSTAMP:20260101T120000Z
+DTSTART;TZID=America/Sao_Paulo:20260520T083000
+DTEND;TZID=America/Sao_Paulo:20260520T093000
+SUMMARY:Reunião de teste\, pauta\; revisão \\ final
+LOCATION:Sala de teste\, prédio B\; 2º andar
+DESCRIPTION:Texto com virgula\, ponto e virgula\; e barra invertida \\ no corpo.
+END:VEVENT
+END:VCALENDAR
