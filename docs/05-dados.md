@@ -6,7 +6,7 @@ Base: `01-spec.md`, `02-seguranca.md`, `03-arquitetura.md`, `04-contrato-api.md`
 
 ## 0. Escopo
 
-Um único arquivo SQLite, `agenda.db`, em `/var/lib/apple-agenda/`. Nada de servidor de banco: o volume (1.000 eventos, um usuário) não paga o custo de um Postgres, e o serviço já usa um processo com threads.
+Um único arquivo SQLite, `agenda.db`, em `./data/agenda.db` (relativo ao projeto e ao volume `./data` do compose). Nada de servidor de banco: o volume (1.000 eventos, um usuário) não paga o custo de um Postgres, e o serviço já usa um processo com threads. O caminho anterior `/var/lib/apple-agenda/` foi descartado para casar com `03 §6` e `06 §1`.
 
 Três papéis no mesmo arquivo, com regras diferentes:
 
@@ -151,7 +151,7 @@ CREATE TABLE idempotency (
     resposta_json TEXT,
     criado_em     TEXT NOT NULL,
     expira_em     TEXT NOT NULL,
-    PRIMARY KEY (chave, token_id)
+    PRIMARY KEY (chave, token_id, rota)
 ) STRICT;
 
 -- 6) auditoria (seção 6.1 da segurança)
@@ -374,11 +374,11 @@ SELECT resource_id, href, etag FROM resources WHERE calendar_id = :cal;
 DELETE FROM resources WHERE calendar_id = :cal AND href IN (:sumidos);
 ```
 
-**F11, auditoria por período**, com paginação por cursor. O cursor é o próprio `audit_id` (inteiro autoincrement), que é único, estável e não repete linha nem pula. Ordenar por `audit_id` em vez de `ts` custa um `TEMP B-TREE` porque o índice é `(categoria, ts)`; com o volume real (≈15 mil linhas em 30 dias) isso não aparece, e a ordem passa a ser de inserção, o que é imune a relógio corrigido para trás. Se o volume crescer, a saída é ordenar por `ts DESC, audit_id DESC` e voltar ao cursor composto.
+**F11, auditoria por período**, com paginação por cursor. O cursor é o próprio `audit_id` (inteiro autoincrement), que é único, estável e não repete linha nem pula. Na API, o cursor é opaco e carrega `audit_id` + fingerprint dos filtros (`from,to,agent,action`); o SQL usa só o id. Ordenar por `audit_id` em vez de `ts` custa um `TEMP B-TREE` porque o índice é `(categoria, ts)`; com o volume real (≈15 mil linhas em 30 dias) isso não aparece, e a ordem passa a ser de inserção, o que é imune a relógio corrigido para trás. Se o volume crescer, a saída é ordenar por `ts DESC, audit_id DESC` e voltar ao cursor composto.
 
 ```sql
 SELECT audit_id, ts, agente, acao, recurso_tipo, recurso_id, calendar_id,
-       resultado, request_id, antes, depois
+       alias, uid, resultado, request_id, antes, depois
 FROM audit_log
 WHERE categoria = 'escrita'
   AND resultado IN ('success', 'failed', 'unknown')   -- 'pending' nao e resultado de API (04 §4.9)
@@ -407,24 +407,27 @@ Comparação de hash com `hmac.compare_digest` no código, nunca `=`.
 ```sql
 -- 1. existe, mesmo corpo, terminou -> replay da resposta original
 SELECT status, resposta_json FROM idempotency
-WHERE chave = :chave AND token_id = :token_id AND body_hash = :hash
+WHERE chave = :chave AND token_id = :token_id AND rota = :rota AND body_hash = :hash
   AND status IS NOT NULL;
 
 -- 2. existe, mesmo corpo, status NULL -> em voo ou orfao de crash
---    resposta: 409 IDEMPOTENCIA_EM_VOO, nunca replay vazio
-SELECT 1 FROM idempotency
-WHERE chave = :chave AND token_id = :token_id AND body_hash = :hash
+--    resposta: 409 IDEMPOTENCIA_EM_VOO se criado_em <= 5 min;
+--    se > 5 min, 503 CONFIRMACAO_PENDENTE; nunca replay vazio
+SELECT criado_em FROM idempotency
+WHERE chave = :chave AND token_id = :token_id AND rota = :rota AND body_hash = :hash
   AND status IS NULL;
 
--- 3. existe com corpo diferente -> 409 IDEMPOTENCIA_CONFLITANTE
-SELECT 1 FROM idempotency WHERE chave = :chave AND token_id = :token_id;
+-- 3. existe com corpo diferente na mesma rota -> 409 IDEMPOTENCIA_CONFLITANTE
+SELECT 1 FROM idempotency
+WHERE chave = :chave AND token_id = :token_id AND rota = :rota
+  AND body_hash <> :hash;
 
 -- 4. não existe -> reservar antes de chamar a Apple
 INSERT INTO idempotency (chave, token_id, rota, body_hash, status, criado_em, expira_em)
 VALUES (:chave, :token_id, :rota, :hash, NULL, :agora, :agora_mais_24h);
 ```
 
-A linha é reservada **antes** do `PUT` na Apple, com `status` NULL, para que duas requisições simultâneas com a mesma chave não criem dois eventos. Resposta concluída grava `status`, `resposta_json` e `expira_em` renovado. Linha órfã de crash (processo caiu com `status` NULL e `criado_em` acima de 5 minutos) é marcada `failed` no boot, e o agente decide reenviar com a mesma chave.
+A linha é reservada **antes** do `PUT` na Apple, com `status` NULL, para que duas requisições simultâneas com a mesma chave não criem dois eventos. Resposta concluída grava `status`, `resposta_json` e `expira_em` renovado. Linha órfã de crash (processo caiu com `status` NULL e `criado_em` acima de 5 minutos) é marcada com `status=503` e `resposta_json` de `CONFIRMACAO_PENDENTE` no boot; o audit dessa linha fica `unknown`. O agente consulta o id antes de decidir repetir, porque o PUT pode ter sido aplicado.
 
 ## 10. Registro da revisão de Dados (11/12/2026)
 
@@ -435,7 +438,7 @@ O que foi corrigido ou refutado, para não voltar atrás sem motivo:
 | Gatilho bloqueava `pending` → `unknown` no boot | **corrigido**: gatilho libera só essa transição, com as outras colunas travadas |
 | `CREATE INDEX` prometidos e ausentes do DDL | **corrigido**: 4 índices explícitos na migração 001, tabela da seção 4 alinhada |
 | Backup e `quick_check` por CLI `sqlite3` | **corrigido**: não existe CLI neste servidor (só o módulo Python 3.45.1); agora `Connection.backup()` e `PRAGMA quick_check` |
-| Idempotência devolvia replay vazio com `status` NULL | **corrigido**: quatro casos separados, `status NULL` vira 409 `IDEMPOTENCIA_EM_VOO`, e linha órfã de crash é marcada `failed` no boot |
+| Idempotência devolvia replay vazio com `status` NULL | **corrigido**: quatro casos separados, `status NULL` vira 409 `IDEMPOTENCIA_EM_VOO`; linha órfã de crash vira `status=503` + `CONFIRMACAO_PENDENTE` e audit `unknown` no boot |
 | `ultimo_uso_em` em toda requisição virava escrita com `fsync` | **corrigido**: no máximo a cada 60s, best effort |
 | Purge numa transação única segurava o write lock | **corrigido**: lotes de 500 com pausa de 200 ms |
 | `ts` TEXT sem `CHECK` de formato | **corrigido**: `CHECK` no `audit_log.ts` e regra única para todo `*_em` |

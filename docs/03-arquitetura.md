@@ -43,14 +43,14 @@ Fluxo de escrita: token → escopo → validação → auditoria `pending` → C
 | Servidor HTTP | `http.server.ThreadingHTTPServer` + router próprio | API pequena, sem necessidade de async/DI; menos dependência | FastAPI/Flask (instaláveis, mas sem ganho claro; mais superfície) |
 | Cliente HTTP | `urllib.request` + `ssl` | stdlib, redirect e Basic auth suficientes | `requests` (instalável, mas não paga o custo extra) |
 | iCalendar | `icalendar==7.3.3` | Parser/gerador RFC 5545 mantido, com `VTIMEZONE` e `X-WR-TIMEZONE` | Parser próprio (dobra, escape e fuso são armadilhas) |
-| Recorrência | `recurring-ical-events==3.10.3` + `python-dateutil==4.0.0` | RRULE completo, BYSETPOS, BYDAY negativo, COUNT/UNTIL, EXDATE, RDATE, RECURRENCE-ID e DST | Expansor próprio (descartado; erra exceções e ordinais) |
+| Recorrência | `recurring-ical-events==3.10.3` + `python-dateutil==4.0.0` | RRULE, EXDATE, RECURRENCE-ID e DST; a API expõe o subconjunto do ADR-004, não a biblioteca inteira | Expansor próprio (descartado; erra exceções e ordinais) |
 | Fuso | `icalendar` + `zoneinfo` + tzdata | DST e histórico corretos; `VTIMEZONE` do ICS | Offset fixo `-03:00` (quebra em DST e em outros fusos) |
 | Banco | `sqlite3` stdlib, modo WAL | Transação, consulta, sem serviço extra | JSON em arquivo (concorrência/perda), Postgres (sem serviço) |
 | Token | 32 bytes aleatórios, hash SHA-256, comparação `hmac.compare_digest` | Simples, sem segredo reversível | Texto puro, JWT (sem lib e sem necessidade) |
 | Dependências | venv isolado em `.venv` + `requirements.txt`/`requirements.lock` com versões fixas | Reprodutível, sem root, sem poluir o Python do sistema | `pip` global (sem root/ensurepip), instalar no sistema (quebra reprodutibilidade) |
 | Log operacional | `logging` + `RotatingFileHandler` | Rotação nativa | Log só em stdout (perde no restart) |
 | Processo | **docker compose na raiz do projeto** (`docker-compose.yml`), `restart: unless-stopped`, `init: true` | Reinício, limite de recurso e `healthcheck` declarados em arquivo; mesma configuração em qualquer máquina | Kubernetes/swarm (excesso para um serviço local) |
-| Testes | `unittest` + fixtures `.ics` reais | stdlib | pytest (instalável, mas desnecessário) |
+| Testes | `pytest` como runner + `unittest.TestCase` nas fixtures | `pytest` já roda `unittest`; um runner só | `unittest` puro (sem descoberta/parametrização) |
 
 ## 4. Estrutura de pastas planejada
 
@@ -153,16 +153,20 @@ api-apple-agenda/
 | `BYDAY=MO,TU,...` | Permitido em `WEEKLY` e como filtro em `DAILY`. Sem ordinal (`2TU`, `-1FR`) |
 | `WKST=MO` | Aceito só `MO`; qualquer outro valor é recusado |
 
-| Recusado com 422 `RRULE_NAO_SUPORTADA` | Motivo |
+| Recusado com 422 | Motivo |
 |---|---|
 | `BYSETPOS`, `BYMONTH`, `BYMONTHDAY`, `BYYEARDAY`, `BYWEEKNO` | Expansão complexa e sem caso de uso atual |
 | `BYHOUR`, `BYMINUTE`, `BYSECOND` | Idem |
 | `BYDAY` com ordinal (`2TU`, `-1FR`) | Exige cálculo de enésima semana |
 | `RDATE` | v2; EXDATE cobre o caso atual (422 `RECORRENCIA_NAO_SUPORTADA`) |
+| `RECURRENCE-ID;RANGE=THISANDFUTURE` | v2; 422 `RECORRENCIA_NAO_SUPORTADA` |
 | Regra múltipla ou malformada | Sem "melhor esforço" |
+
+As linhas de `BYSETPOS` a `BYDAY` com ordinal usam `RRULE_NAO_SUPORTADA`; `RDATE` e `RANGE=THISANDFUTURE` usam `RECORRENCIA_NAO_SUPORTADA`.
 
 - `MONTHLY` usa o dia do mês do `DTSTART`; mês sem esse dia é pulado (ex.: dia 31 em fevereiro).
 - `YEARLY` usa mês e dia do `DTSTART`; 29/02 é pulado em ano não bissexto.
+- Na v1, `POST /v1/events` aceita esse mesmo subconjunto na criação; `RDATE` e `RANGE=THISANDFUTURE` retornam 422. Na leitura, a expansão usa `recurring-ical-events`; regra que a biblioteca não representar falha a consulta com 422, nunca inventa data.
 - Limites de segurança: 10.000 iterações ou 10 anos de expansão por série; 1.000 ocorrências por resposta. Acima: 422 `RESULTADO_MUITO_GRANDE`.
 - Regra não suportada em qualquer evento da janela: a consulta inteira falha com 422 e `details` aponta `event_id` e `rule`. Não se omite o evento nem se inventa data.
 
@@ -229,7 +233,10 @@ O agrupamento é por `UID`: um mestre (sem `RECURRENCE-ID`) + N overrides. `seri
 | `PROPFIND`/`REPORT`/`GET` | 20s | 2 tentativas em timeout, conexão e 5xx; backoff 0,5s e 1,5s com jitter |
 | `PUT`/`DELETE` (escrita) | 25s | **Zero** retry automático |
 | 401/403 da Apple | — | Nenhum; 503 `CREDENCIAL_APPLE_INVALIDA`, saúde degradada |
-| 4xx da Apple | — | Nenhum; 503 `APPLE_INDISPONIVEL` com detalhe sanitizado |
+| 412 da Apple | — | Nenhum; 412 `PRECONDICAO_FALHOU` |
+| 404 da Apple | — | Nenhum; 404 do recurso |
+| 429, 5xx ou timeout de `PUT`/`DELETE` | — | Nenhum; `503 CONFIRMACAO_PENDENTE` se a escrita pode ter sido aplicada, `503 APPLE_INDISPONIVEL`/`503 SERVICO_SOBRECARGA` se não |
+| Outro 4xx da Apple | — | Nenhum; 503 `APPLE_INDISPONIVEL` só quando nada foi escrito; depois do envio, `503 CONFIRMACAO_PENDENTE` |
 
 ### 5.9 Concorrência
 
@@ -310,15 +317,15 @@ Erro:
 
 ### ADR-004 - Subconjunto de RRULE com recusa explícita
 **Contexto:** recorrência completa é grande e um erro de data é pior que um erro claro.
-**Decisão:** suportar DAILY/WEEKLY/MONTHLY/YEARLY + INTERVAL/COUNT/UNTIL/BYDAY; recusar o resto com 422.
+**Decisão:** suportar DAILY/WEEKLY/MONTHLY/YEARLY + INTERVAL/COUNT/UNTIL/BYDAY; recusar o resto com 422. Na v1, a criação aceita esse subconjunto; `RDATE` e `RANGE=THISANDFUTURE` são recusados com 422. Na leitura, a promessa é o que `recurring-ical-events` e `x-wr-timezone` cumprem: RRULE, EXDATE, RECURRENCE-ID e DST; se a biblioteca não representar uma regra, a consulta falha com 422 em vez de inventar data.
 **Alternativa descartada:** parser completo (custo alto) e "melhor esforço" (data errada silenciosa).
 **Consequência:** evento exótico bloqueia a consulta inteira; a mensagem aponta o evento e a regra para o operador decidir.
 
 ### ADR-005 - Token por agente com escopo
 **Contexto:** a senha de app autentica a conta inteira e não tem escopo.
-**Decisão:** token opaco de 32 bytes, hash SHA-256 no banco, escopos `read`, `write`, `delete`.
+**Decisão:** token opaco de 32 bytes, hash SHA-256 no banco, escopos `<recurso>:<alias>:<ação>` (`read`, `create`, `update`, `delete`), mais `audit:read` para operador. Default deny; presets de leitura, escrita (sem delete) e exclusão (delete + read).
 **Alternativa descartada:** token global (não limita dano), JWT (sem lib e sem necessidade), senha Basic por agente (reversível).
-**Consequência:** emissão/revogação por CLI; `delete` é separado de `write`; token vazado é revogável sem trocar a senha da Apple.
+**Consequência:** emissão/revogação por CLI; `delete` é separado de `create`/`update`; token vazado é revogável sem trocar a senha da Apple.
 
 ### ADR-006 - Bind em 127.0.0.1:8787 sem TLS
 **Contexto:** consumidores no mesmo host; nada exposto para fora.

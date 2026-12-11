@@ -38,7 +38,7 @@ class Settings:
     env: str                  # "dev" | "prod"
     host: str                 # padrão "127.0.0.1"
     port: int                 # padrão 8787
-    db_path: Path             # data/agenda.db
+    db_path: Path             # ./data/agenda.db
     logs_dir: Path            # logs/
     apple_username: str
     apple_app_password: str   # segredo: nunca em log, nunca em repr
@@ -74,19 +74,20 @@ class RateLimited(AppError):      # 429
 
 Códigos ficam como constantes no mesmo módulo (`APPLE_INDISPONIVEL`,
 `JANELA_EXCEDIDA`, `IDEMPOTENCIA_CONFLITANTE`, `IDEMPOTENCIA_EM_VOO`,
-`ETAG_DESATUALIZADO`, `ESCOPO_INSUFICIENTE`, ...). Nenhum texto de erro
-inclui corpo cru da Apple.
+`PRECONDICAO_FALHOU`, `PRECONDICAO_NECESSARIA`, `EDICAO_BLOQUEADA`,
+`TIPO_CONTEUDO_INVALIDO`, `SERVICO_SOBRECARGA`, `ESCOPO_INSUFICIENTE`, ...).
+Nenhum texto de erro inclui corpo cru da Apple.
 
 ## 3. `agenda.envelope`
 
 ```python
-def ok(data: Any, request_id: str) -> dict: ...
+def ok(data: Any, request_id: str, meta: dict | None = None) -> dict: ...
 def fail(code: str, message: str, request_id: str, details: dict | None = None) -> dict: ...
 def new_request_id() -> str: ...
 ```
 
-Formato exato do `04-contrato-api.md` §1: `{"ok": true, "data": ..., "request_id": "..."}`
-e `{"ok": false, "error": {"code": ..., "message": ...}, "request_id": ...}`.
+Formato exato do `04-contrato-api.md` §1: `{"ok": true, "data": ..., "meta": ..., "request_id": "..."}`
+(`meta` só quando não vazio) e `{"ok": false, "error": {"code": ..., "message": ...}, "request_id": ...}`.
 
 ## 4. `agenda.router`
 
