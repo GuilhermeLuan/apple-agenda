@@ -374,7 +374,7 @@ SELECT resource_id, href, etag FROM resources WHERE calendar_id = :cal;
 DELETE FROM resources WHERE calendar_id = :cal AND href IN (:sumidos);
 ```
 
-**F11, auditoria por período**, com paginação por cursor. O cursor é opaco e carrega `ts|audit_id`, então não quebra quando duas escritas têm o mesmo segundo:
+**F11, auditoria por período**, com paginação por cursor. O cursor é o próprio `audit_id` (inteiro autoincrement), que é único, estável e não repete linha nem pula. Ordenar por `audit_id` em vez de `ts` custa um `TEMP B-TREE` porque o índice é `(categoria, ts)`; com o volume real (≈15 mil linhas em 30 dias) isso não aparece, e a ordem passa a ser de inserção, o que é imune a relógio corrigido para trás. Se o volume crescer, a saída é ordenar por `ts DESC, audit_id DESC` e voltar ao cursor composto.
 
 ```sql
 SELECT audit_id, ts, agente, acao, recurso_tipo, recurso_id, calendar_id,
@@ -385,8 +385,8 @@ WHERE categoria = 'escrita'
   AND ts >= :de AND ts < :ate
   AND (:agente IS NULL OR agente = :agente)
   AND (:acao   IS NULL OR acao   = :acao)
-  AND (ts, audit_id) < (:cursor_ts, :cursor_id)
-ORDER BY ts DESC, audit_id DESC
+  AND (:cursor_id IS NULL OR audit_id < :cursor_id)
+ORDER BY audit_id DESC
 LIMIT :limit_mais_um;
 ```
 

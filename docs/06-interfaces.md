@@ -202,8 +202,11 @@ Comparação de hash em tempo constante (`hmac.compare_digest`).
 
 Repositórios finos, sem regra de negócio: `CalendarsRepo`, `ResourcesRepo`,
 `ShardRepo`, `IdempotencyRepo`, `AuditRepo`. Cada método recebe `conn` como
-primeiro argumento. UPSERT sempre por chave natural (`calendar_id, uid` em
-resources).
+primeiro argumento. UPSERT sempre pela chave única real: `(calendar_id, href)`
+em `resources`, `calendar_id` em `calendars`, `id=1` em `shard_cache`.
+**Não** use `(calendar_id, uid)`: mestre e overrides de uma série compartilham
+o mesmo `uid` com hrefs diferentes, então `uid` nunca é único (verificado no
+SQLite: `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`).
 
 ## 9. `agenda.ics` (Back, INI-10)
 
