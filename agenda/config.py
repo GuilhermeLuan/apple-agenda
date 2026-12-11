@@ -92,3 +92,64 @@ def load_settings(env_file: Path | None = None) -> Settings:
         allow_delete=allow_delete,
         log_level=nivel,
     )
+
+
+def _resolver_arquivo(env_file: Path | None) -> Path | None:
+    """Arquivo de ambiente explícito, ou `.env` no diretório atual, ou nada.
+
+    Arquivo pedido explicitamente e ausente é erro de operador: falha no boot,
+    sem cair para valor padrão silencioso.
+    """
+    if env_file is not None:
+        caminho = Path(env_file)
+        if not caminho.is_file():
+            raise ConfigError(f"Arquivo de ambiente não encontrado: {caminho}")
+        return caminho
+    padrao = Path(os.environ.get("AGENDA_ENV_FILE", ".env"))
+    return padrao if padrao.is_file() else None
+
+
+def _ler_arquivo(arquivo: Path) -> dict[str, str]:
+    """Lê `CHAVE=valor` por linha, com comentário `#` e aspas opcionais."""
+    try:
+        texto = arquivo.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"Não foi possível ler o arquivo de ambiente: {arquivo}") from exc
+
+    valores: dict[str, str] = {}
+    for numero, bruta in enumerate(texto.splitlines(), start=1):
+        linha = bruta.strip()
+        if not linha or linha.startswith("#"):
+            continue
+        if linha.startswith("export "):
+            linha = linha[len("export ") :].strip()
+        if "=" not in linha:
+            raise ConfigError(f"Linha {numero} do arquivo de ambiente não tem '='.")
+        chave, _, valor = linha.partition("=")
+        chave = chave.strip()
+        valor = valor.strip()
+        if not chave:
+            raise ConfigError(f"Linha {numero} do arquivo de ambiente não tem chave.")
+        if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in "\"'":
+            valor = valor[1:-1]
+        valores[chave] = valor
+    return valores
+
+
+def _inteiro(valor: str | None, nome: str, minimo: int, maximo: int) -> int:
+    try:
+        numero = int(str(valor).strip()) if valor is not None else minimo
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{nome} deve ser um número inteiro.") from exc
+    if not minimo <= numero <= maximo:
+        raise ConfigError(f"{nome} deve estar entre {minimo} e {maximo}.")
+    return numero
+
+
+def _booleano(valor: str | None, nome: str) -> bool:
+    texto = (valor or "").strip().lower()
+    if texto in _VERDADEIROS:
+        return True
+    if texto in _FALSOS:
+        return False
+    raise ConfigError(f"{nome} deve ser true ou false.")

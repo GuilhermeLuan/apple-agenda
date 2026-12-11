@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -19,8 +20,8 @@ def settings_de_teste(**troca: object) -> Settings:
         "env": "dev",
         "host": "127.0.0.1",
         "port": 0,
-        "db_path": Path("data/teste.db"),
-        "logs_dir": Path("logs"),
+        "db_path": Path(tempfile.mkdtemp(prefix="agenda-teste-")) / "agenda.db",
+        "logs_dir": Path(tempfile.mkdtemp(prefix="agenda-log-")),
         "apple_username": "teste@exemplo.com",
         "apple_app_password": "senha-falsa-de-teste",
         "fuso_padrao": "America/Sao_Paulo",
@@ -84,9 +85,10 @@ class HealthTeste(ServidorTestCase):
         self.assertTrue(corpo["request_id"].startswith("req_"))
         dados = corpo["data"]
         self.assertEqual(dados["status"], "ok")
-        self.assertEqual(dados["db"], "ok")
-        self.assertEqual(dados["credencial"], "desconhecida")
-        self.assertIn("ultimo_sync", dados)
+        self.assertEqual(dados["checks"]["database"]["status"], "ok")
+        self.assertEqual(dados["checks"]["apple_credential"]["status"], "unknown")
+        self.assertEqual(dados["checks"]["caldav"]["status"], "unknown")
+        self.assertIn("server_time", dados)
         self.assertIn("version", dados)
         self.assertEqual(cabecalhos["content-type"], "application/json; charset=utf-8")
         self.assertEqual(cabecalhos["x-content-type-options"], "nosniff")
