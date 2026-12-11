@@ -1,0 +1,106 @@
+name: publish-image
+
+# Publica a imagem no GitHub Container Registry (ghcr.io), pacote público.
+# Roda em tag de versão e em disparo manual. Não roda em todo push de main
+# porque, nesta fase, ainda não existe código de aplicação para empacotar.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag extra da imagem (ex.: 0.1.0). Vazio usa a tag do commit."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  test:
+    name: Verificações mínimas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências fixadas
+        run: pip install -r requirements.txt
+
+      - name: Checar dependências contra vulnerabilidades conhecidas
+        run: |
+          pip install pip-audit
+          # regra B7 de 02-seguranca.md: falha fecha o pipeline
+          pip-audit -r requirements.txt
+
+      - name: Compilar o pacote (quando existir)
+        run: |
+          if [ -d agenda ]; then
+            python -m compileall -q agenda
+          else
+            echo "sem agenda/ ainda: fase de planejamento, nada a compilar"
+          fi
+
+      - name: Testes (quando existirem)
+        run: |
+          if [ -d tests ]; then
+            python -m unittest discover -s tests -v
+          else
+            echo "sem tests/ ainda"
+          fi
+
+  build:
+    name: Build e publicação
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Entrar no GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Metadados e tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=short
+            type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build e push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # só amd64 por padrão, que é o servidor. Para Mac com chip Apple,
+          # troque por: linux/amd64,linux/arm64 (exige QEMU e dobra o tempo)
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # SBOM e atestação de proveniência: dá para conferir de onde veio a imagem
+          provenance: true
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

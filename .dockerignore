@@ -1,0 +1,30 @@
+# O que não entra na imagem.
+# Documentação fica no repositório, não no container.
+docs/
+*.md
+.github/
+
+# nada de estado local: banco, WAL, log, backup
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+backup-*.db
+*.log
+
+# segredo nunca entra na imagem (02-seguranca.md, B1)
+.env
+*.env
+!*.env.example
+
+# lixo de desenvolvimento
+.git/
+.gitignore
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.dockerignore
+docker-compose*.yml

@@ -1,0 +1,22 @@
+# Dependências da API de agenda e lembretes da Apple.
+# Lista fechada e auditada em 11/12/2026 (02-seguranca.md, regra B7):
+# cada pacote aqui tem versão fixa, licença registrada e nenhuma vulnerabilidade conhecida.
+# Pacote novo exige aceite explícito do usuário.
+
+# Parser e gerador RFC 5545, com VTIMEZONE (BSD-2-Clause)
+icalendar==7.3.3
+
+# Expansão de RRULE, EXDATE, RECURRENCE-ID e DST (LGPL-3.0-or-later)
+recurring-ical-events==3.10.3
+
+# Aritmética de data e recorrência (BSD-3-Clause)
+python-dateutil==4.0.0
+
+# Fusos IANA, inclusive histórico (transitivo de icalendar e dateutil)
+tzdata==2026.6
+
+# Tipos para Python abaixo de 3.13 (transitivo de icalendar)
+typing-extensions==4.16.0
+
+# Normalização de X-WR-TIMEZONE (transitivo de recurring-ical-events, LGPL-3.0-or-later)
+x-wr-timezone==3.0.0
