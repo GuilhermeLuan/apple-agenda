@@ -43,6 +43,7 @@ from urllib.request import (
 from xml.etree import ElementTree as ET
 
 from agenda.config import Settings
+from agenda.storage.repo import ShardRepo
 from agenda.errors import (
     APPLE_INDISPONIVEL,
     CREDENCIAL_APPLE_INVALIDA,
@@ -173,44 +174,13 @@ def descobrir_shard(
 
 
 def _shard_ler(conn: sqlite3.Connection) -> str | None:
-    """Usa ShardRepo quando a INI-12 já está na main; senão, lê a tabela direto."""
-    try:
-        from agenda.storage.repo import ShardRepo  # type: ignore[import-not-found]
-    except ImportError:
-        ShardRepo = None
-
-    if ShardRepo is not None:
-        return ShardRepo.get_host_valido(conn, ttl=TTL_SHARD)
-
-    linha = conn.execute("SELECT host, descoberto_em FROM shard_cache WHERE id = 1").fetchone()
-    if linha is None:
-        return None
-    try:
-        descoberto = _parse_data(linha[1])
-    except (TypeError, ValueError):
-        return None
-    if datetime.now(timezone.utc) - descoberto >= TTL_SHARD:
-        return None
-    return str(linha[0])
+    """Host do shard, se o cache ainda vale (TTL de 24h)."""
+    return ShardRepo.get_host_valido(conn, ttl=TTL_SHARD)
 
 
 def _shard_gravar(conn: sqlite3.Connection, host: str) -> None:
-    try:
-        from agenda.storage.repo import ShardRepo  # type: ignore[import-not-found]
-    except ImportError:
-        ShardRepo = None
-
-    if ShardRepo is not None:
-        ShardRepo.renovar_shard(conn, host)
-        return
-
-    agora = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    conn.execute(
-        "INSERT INTO shard_cache (id, host, descoberto_em) VALUES (1, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET host = excluded.host, "
-        "descoberto_em = excluded.descoberto_em",
-        (host, agora),
-    )
+    """Grava o host descoberto, substituindo a linha única do shard."""
+    ShardRepo.renovar_shard(conn, host)
 
 
 def _parse_data(texto: Any) -> datetime:
