@@ -1,14 +1,20 @@
 """Base de testes da API agenda (contrato: docs/06-interfaces.md §9).
 
-`AgendaTestCase` sobe um banco SQLite em memória já migrado e um cliente HTTP.
-Se `agenda.server` ainda não existir nesta worktree, o cliente aponta para um
-stub HTTP declarado que responde 503 `STUB_SEM_SERVIDOR`: o teste nunca finge
-sucesso e a mensagem diz que a API real não foi exercitada.
+`AgendaTestCase` cria um banco SQLite migrado num arquivo temporário, settings
+reais, token com escopo granular e um cliente HTTP contra o servidor real em
+porta efêmera.
+
+O banco fica em arquivo, não em `:memory:`, porque `GET /v1/health` abre o
+`db_path` numa conexão separada e somente leitura: um banco em memória por
+conexão apareceria vazio e o health responderia 503.
+
+Se `agenda.server` ainda não existir, o cliente aponta para um stub HTTP
+declarado que responde 503 `STUB_SEM_SERVIDOR`. O teste nunca finge sucesso, e
+`tests/test_base.py` falha se a base cair no stub.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import http.client
 import json as _json
 import tempfile
@@ -17,13 +23,10 @@ import unittest
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
-
-TOKEN_TESTE = "oaa_v1_token_de_teste_sem_valor"
 
 CODIGO_STUB = "STUB_SEM_SERVIDOR"
 
@@ -120,32 +123,22 @@ class ClienteHTTP:
 
 
 def _settings_de_teste(db_path: Path, logs_dir: Path) -> Any:
-    """Settings de teste; usa a dataclass real se o módulo já existir."""
-    campos = {
-        "env": "dev",
-        "host": "127.0.0.1",
-        "port": 0,
-        "db_path": db_path,
-        "logs_dir": logs_dir,
-        "apple_username": "qa-teste",
-        "apple_app_password": "senha-de-teste-sem-valor",
-        "fuso_padrao": "America/Sao_Paulo",
-        "janela_max_dias": 90,
-        "allow_delete": False,
-        "log_level": "WARNING",
-    }
-    try:
-        from agenda.config import Settings
-    except ImportError:
-        return SimpleNamespace(**campos)
+    """Settings reais; assinatura errada quebra aqui, sem fallback silencioso."""
+    from agenda.config import Settings
 
-    if dataclasses.is_dataclass(Settings):
-        nomes = {campo.name for campo in dataclasses.fields(Settings)}
-        campos = {chave: valor for chave, valor in campos.items() if chave in nomes}
-    try:
-        return Settings(**campos)
-    except TypeError:
-        return SimpleNamespace(**campos)
+    return Settings(
+        env="dev",
+        host="127.0.0.1",
+        port=0,
+        db_path=db_path,
+        logs_dir=logs_dir,
+        apple_username="qa-teste",
+        apple_app_password="senha-de-teste-sem-valor",
+        fuso_padrao="America/Sao_Paulo",
+        janela_max_dias=90,
+        allow_delete=False,
+        log_level="WARNING",
+    )
 
 
 def _novo_servidor_stub() -> Any:
@@ -199,15 +192,17 @@ class AgendaTestCase(unittest.TestCase):
 
         self.tmp = tempfile.TemporaryDirectory(prefix="agenda-qa-")
         self.addCleanup(self.tmp.cleanup)
-        logs_dir = Path(self.tmp.name)
+        raiz = Path(self.tmp.name)
+        self.db_path = raiz / "data" / "agenda.db"
+        self.settings = _settings_de_teste(self.db_path, raiz / "logs")
 
-        self.conn = agenda_db.connect(Path(":memory:"))
+        self.conn = agenda_db.connect(self.db_path)
         self.addCleanup(self.conn.close)
         self.schema_version = agenda_db.init_db(self.conn)
-        self.settings = _settings_de_teste(Path(":memory:"), logs_dir)
 
-        self.token = self._emitir_token()
+        self.token, self.token_id, self.escopos = self._emitir_token()
         self._servidor = None
+        self._thread: threading.Thread | None = None
         self.base_url = self._subir_servidor()
         self.addCleanup(self._derrubar_servidor)
 
@@ -247,16 +242,12 @@ class AgendaTestCase(unittest.TestCase):
 
     # -- interno ---------------------------------------------------------
 
-    def _emitir_token(self) -> str:
-        try:
-            from agenda import tokens
-        except ImportError:
-            return TOKEN_TESTE
-        try:
-            emitido = tokens.emitir(self.conn, "qa", ("read", "write"))
-        except (AttributeError, TypeError):
-            return TOKEN_TESTE
-        return emitido.token
+    def _emitir_token(self) -> tuple[str, str, tuple[str, ...]]:
+        """Token real, com escopo granular; sem fallback para token fake."""
+        from agenda import tokens
+
+        emitido = tokens.emitir(self.conn, "qa", tokens.preset_escrita(["pessoal"]))
+        return emitido.token, emitido.token_id, emitido.escopos
 
     def _subir_servidor(self) -> str:
         try:
@@ -264,21 +255,23 @@ class AgendaTestCase(unittest.TestCase):
         except ImportError:
             self.stub = True
             self._servidor = _novo_servidor_stub()
-            threading.Thread(
+            self._thread = threading.Thread(
                 target=self._servidor.serve_forever,
                 daemon=True,
                 name="agenda-qa-stub",
-            ).start()
+            )
+            self._thread.start()
             host, porta = self._servidor.server_address[:2]
             return f"http://{host}:{porta}"
 
         roteador = build_router(self.settings)
         self._servidor = create_server(self.settings, roteador)
-        threading.Thread(
+        self._thread = threading.Thread(
             target=self._servidor.serve_forever,
             daemon=True,
             name="agenda-qa-http",
-        ).start()
+        )
+        self._thread.start()
         host, porta = self._servidor.server_address[:2]
         return f"http://{host}:{porta}"
 
@@ -287,4 +280,7 @@ class AgendaTestCase(unittest.TestCase):
             return
         self._servidor.shutdown()
         self._servidor.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
         self._servidor = None
+        self._thread = None
