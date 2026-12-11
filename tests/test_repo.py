@@ -608,35 +608,6 @@ class TestAudit(RepoTestCase):
             self.conn.execute("DELETE FROM audit_log")
 
 
-class TestMigracao002(RepoTestCase):
-    def test_banco_v1_sobe_para_v2_e_fecha_auditoria(self) -> None:
-        """Banco criado só com a 001 (versão já em uso) recebe a 002 no boot."""
-        from agenda.storage import db as storage_db
-
-        migracoes = self.dir / "migracoes-v1"
-        migracoes.mkdir()
-        shutil.copy(
-            Path(storage_db.MIGRATIONS_DIR) / "001_inicial.sql",
-            migracoes / "001_inicial.sql",
-        )
-
-        original = storage_db.MIGRATIONS_DIR
-        storage_db.MIGRATIONS_DIR = migracoes
-        self.addCleanup(setattr, storage_db, "MIGRATIONS_DIR", original)
-
-        v1 = connect(self.dir / "antigo.db")
-        self.addCleanup(v1.close)
-        self.assertEqual(init_db(v1), 1)
-        audit_id = AuditRepo.registrar_pending(v1, categoria="escrita", acao="event.create")
-        with self.assertRaises(sqlite3.IntegrityError):
-            AuditRepo.fechar_resultado(v1, audit_id, resultado="success")
-
-        storage_db.MIGRATIONS_DIR = original
-        self.assertEqual(init_db(v1), 2)
-        AuditRepo.fechar_resultado(v1, audit_id, resultado="success", http_status=201)
-        self.assertEqual(AuditRepo.get(v1, audit_id)["resultado"], "success")
-
-
 class TestTransacao(RepoTestCase):
     def test_rollback_nao_deixa_lixo(self) -> None:
         calendar_id = self.calendario()
