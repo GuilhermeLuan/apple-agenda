@@ -343,25 +343,18 @@ def verificar(conn: sqlite3.Connection, token: str) -> TokenInfo | None:
         """
         SELECT token_id, token_hash, agente, escopos, expira_em, revogado_em
         FROM tokens
-        WHERE token_hash = ? OR token_hash = ?
+        WHERE token_hash = ?
         """,
-        (digest, digest.hex()),
+        (digest,),
     ).fetchone()
     if linha is None:
         return None
 
     token_id, armazenado, agente, escopos_json, expira_em, revogado_em = linha
 
-    if isinstance(armazenado, str):
-        try:
-            armazenado = bytes.fromhex(armazenado)
-        except ValueError:
-            return None
-    elif isinstance(armazenado, (bytearray, memoryview)):
-        armazenado = bytes(armazenado)
-    if not isinstance(armazenado, bytes):
+    if not isinstance(armazenado, (bytes, bytearray, memoryview)):
         return None
-    if not hmac.compare_digest(armazenado, digest):
+    if not hmac.compare_digest(bytes(armazenado), digest):
         return None
     if revogado_em is not None:
         return None
