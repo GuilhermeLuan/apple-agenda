@@ -107,6 +107,49 @@ def _ler_ts(valor: object) -> datetime | None:
         return None
 
 
+def _snapshot_token(token_id: str, prefixo: str) -> str:
+    """Snapshot mínimo de auditoria: id e prefixo, nunca token ou hash."""
+    return json.dumps(
+        {"token_id": token_id, "prefixo": prefixo},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _registrar_auditoria_admin(
+    conn: sqlite3.Connection,
+    *,
+    acao: str,
+    token_id: str,
+    agente: str,
+    prefixo: str,
+    antes: bool = False,
+) -> None:
+    """Grava a ação administrativa na mesma transação de `emitir`/`revogar`.
+
+    A CLI local não tem token de operador: `token_id` identifica o token
+    afetado, que é o dado estável disponível. O snapshot leva só id e prefixo.
+    """
+    snapshot = _snapshot_token(token_id, prefixo)
+    conn.execute(
+        """
+        INSERT INTO audit_log (
+            ts, categoria, token_id, agente, acao, recurso_tipo, recurso_id,
+            antes, depois, resultado
+        ) VALUES (?, 'admin', ?, ?, ?, 'token', ?, ?, ?, 'success')
+        """,
+        (
+            _formatar_ts(_agora()),
+            token_id,
+            agente,
+            acao,
+            token_id,
+            snapshot if antes else None,
+            None if antes else snapshot,
+        ),
+    )
+
+
 def _trecho(valor: object, limite: int = 80) -> str:
     texto = repr(valor)
     return texto if len(texto) <= limite else texto[:limite] + "..."
@@ -230,9 +273,10 @@ def emitir(
     dias: int = DIAS_PADRAO,
     operador: bool = False,
 ) -> TokenEmitido:
-    """Emite um token e grava somente hash e prefixo. O claro volta uma vez.
+    """Emite um token e grava hash, prefixo e auditoria. O claro volta uma vez.
 
-    A transação é confirmada aqui: o CLI precisa do token persistido ao sair.
+    Token e audit_log entram na mesma transação: se a auditoria falhar, nada
+    fica gravado. O CLI precisa do token persistido ao sair.
     """
     nome = _validar_agente(agente)
     lista = _normalizar_escopos(escopos, operador)
@@ -245,24 +289,36 @@ def emitir(
     criado_txt = _formatar_ts(criado)
     expira_txt = _formatar_ts(expira)
 
-    conn.execute(
-        """
-        INSERT INTO tokens (
-            token_id, token_hash, prefixo, agente, escopos,
-            criado_em, expira_em
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            token_id,
-            hashlib.sha256(claro.encode("utf-8")).digest(),
-            claro[:12],
-            nome,
-            json.dumps(lista, ensure_ascii=False, separators=(",", ":")),
-            criado_txt,
-            expira_txt,
-        ),
-    )
-    conn.commit()
+    try:
+        conn.execute(
+            """
+            INSERT INTO tokens (
+                token_id, token_hash, prefixo, agente, escopos,
+                criado_em, expira_em
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                token_id,
+                hashlib.sha256(claro.encode("utf-8")).digest(),
+                claro[:12],
+                nome,
+                json.dumps(lista, ensure_ascii=False, separators=(",", ":")),
+                criado_txt,
+                expira_txt,
+            ),
+        )
+        _registrar_auditoria_admin(
+            conn,
+            acao="token.emitir",
+            token_id=token_id,
+            agente=nome,
+            prefixo=claro[:12],
+        )
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
 
     return TokenEmitido(
         token_id=token_id,
@@ -384,20 +440,46 @@ def listar(conn: sqlite3.Connection) -> list[dict]:
 
 
 def revogar(conn: sqlite3.Connection, token_id: str) -> bool:
-    """Revoga agora. Devolve True só se havia um token ativo com esse id.
+    """Revoga agora e audita. Devolve True só se havia um token ativo.
 
-    Revogação é imediata para novas requisições: `verificar` lê o banco.
+    Revogação e auditoria entram na mesma transação; falhou a auditoria, o
+    token continua ativo. Revogação é imediata: `verificar` lê o banco.
     """
     if not isinstance(token_id, str) or not token_id.strip():
         raise ValueError("token_id não pode ser vazio.")
 
-    cursor = conn.execute(
-        """
-        UPDATE tokens
-        SET revogado_em = ?
-        WHERE token_id = ? AND revogado_em IS NULL
-        """,
-        (_formatar_ts(_agora()), token_id.strip()),
-    )
-    conn.commit()
-    return cursor.rowcount == 1
+    identificador = token_id.strip()
+    linha = conn.execute(
+        "SELECT agente, prefixo FROM tokens WHERE token_id = ?", (identificador,)
+    ).fetchone()
+    if linha is None:
+        return False
+    agente, prefixo = linha
+
+    try:
+        cursor = conn.execute(
+            """
+            UPDATE tokens
+            SET revogado_em = ?
+            WHERE token_id = ? AND revogado_em IS NULL
+            """,
+            (_formatar_ts(_agora()), identificador),
+        )
+        if cursor.rowcount != 1:
+            if conn.in_transaction:
+                conn.rollback()
+            return False
+        _registrar_auditoria_admin(
+            conn,
+            acao="token.revogar",
+            token_id=identificador,
+            agente=str(agente),
+            prefixo=str(prefixo),
+            antes=True,
+        )
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    return True
