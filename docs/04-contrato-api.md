@@ -233,6 +233,10 @@ Erros principais:
 - `422 RESULTADO_MUITO_GRANDE` acima de 1.000 ocorrências **ou** de 1 MiB de resposta; nunca trunca.
 - `503 APPLE_INDISPONIVEL`.
 
+Ocorrência cancelada (`RECURRENCE-ID` com `STATUS:CANCELLED`) é **omitida desta lista**, porque não é compromisso na agenda. Ela continua existindo no recurso e aparece em `GET /v1/events/{id}` com `status: "CANCELLED"`, para quem precisa auditar o que sumiu. `meta` não tem campo de truncamento: se passar do teto, é `422`.
+
+Hora que não existe no fuso (salto do horário de verão) desloca para frente e hora ambígua usa a primeira ocorrência (`fold=0`), como fixa o `03` §5.5.
+
 ### 4.4 GET /v1/events/{id}
 
 `id` aceita evento único, mestre de série ou ocorrência (`evt_..._20261215T170000Z`). Parâmetro `tz` opcional.
