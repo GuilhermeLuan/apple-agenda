@@ -1,0 +1,94 @@
+"""Carregamento e validação da configuração (arquivo de ambiente + variáveis)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from agenda.errors import ConfigError
+
+NIVEIS_LOG = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+AMBIENTES = {"dev", "prod"}
+_VERDADEIROS = {"1", "true", "sim", "yes", "on"}
+_FALSOS = {"0", "false", "nao", "não", "no", "off"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    env: str = "dev"
+    host: str = "127.0.0.1"
+    port: int = 8787
+    db_path: Path = Path("data/agenda.db")
+    logs_dir: Path = Path("logs")
+    apple_username: str = ""
+    apple_app_password: str = field(default="", repr=False)
+    fuso_padrao: str = "America/Sao_Paulo"
+    janela_max_dias: int = 90
+    allow_delete: bool = False
+    log_level: str = "INFO"
+
+
+def load_settings(env_file: Path | None = None) -> Settings:
+    """Lê o arquivo de ambiente e o ambiente do processo, valida e devolve Settings.
+
+    O ambiente do processo tem precedência sobre o arquivo. Variável ausente ou
+    inválida em item obrigatório levanta ConfigError no boot.
+    """
+    arquivo = _resolver_arquivo(env_file)
+    valores: dict[str, str] = {}
+    if arquivo is not None:
+        valores.update(_ler_arquivo(arquivo))
+
+    def obter(chave: str, padrao: str | None = None) -> str | None:
+        valor = os.environ.get(chave, valores.get(chave, padrao))
+        return valor.strip() if isinstance(valor, str) else valor
+
+    env = (obter("AGENDA_ENV", "dev") or "dev").lower()
+    if env not in AMBIENTES:
+        raise ConfigError("AGENDA_ENV deve ser 'dev' ou 'prod'.")
+
+    host = obter("AGENDA_HOST", "127.0.0.1") or "127.0.0.1"
+    if host not in {"127.0.0.1", "localhost"}:
+        raise ConfigError("AGENDA_HOST deve ser 127.0.0.1 ou localhost.")
+
+    porta = _inteiro(obter("AGENDA_PORT", "8787"), "AGENDA_PORT", 1, 65535)
+
+    db_path = Path(obter("AGENDA_DB_PATH", "data/agenda.db") or "data/agenda.db")
+    logs_dir = Path(obter("AGENDA_LOGS_DIR", "logs") or "logs")
+
+    usuario = obter("APPLE_ID") or ""
+    if not usuario:
+        raise ConfigError("APPLE_ID é obrigatório.")
+    senha = obter("APPLE_APP_PASSWORD") or ""
+    if not senha:
+        raise ConfigError("APPLE_APP_PASSWORD é obrigatório.")
+
+    fuso = obter("AGENDA_TZ_PADRAO", "America/Sao_Paulo") or "America/Sao_Paulo"
+    try:
+        ZoneInfo(fuso)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError("AGENDA_TZ_PADRAO deve ser um fuso IANA válido.") from exc
+
+    janela = _inteiro(obter("AGENDA_JANELA_MAX_DIAS", "90"), "AGENDA_JANELA_MAX_DIAS", 1, 3660)
+
+    allow_delete = _booleano(obter("AGENDA_ALLOW_DELETE", "false"), "AGENDA_ALLOW_DELETE")
+
+    nivel = (obter("AGENDA_LOG_LEVEL", "INFO") or "INFO").upper()
+    if nivel not in NIVEIS_LOG:
+        raise ConfigError("AGENDA_LOG_LEVEL inválido; use DEBUG, INFO, WARNING, ERROR ou CRITICAL.")
+
+    return Settings(
+        env=env,
+        host=host,
+        port=porta,
+        db_path=db_path,
+        logs_dir=logs_dir,
+        apple_username=usuario,
+        apple_app_password=senha,
+        fuso_padrao=fuso,
+        janela_max_dias=janela,
+        allow_delete=allow_delete,
+        log_level=nivel,
+    )
