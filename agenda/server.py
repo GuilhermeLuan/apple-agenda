@@ -321,6 +321,52 @@ def _instalar_sinais(servidor: AgendaHTTPServer) -> None:
             pass
 
 
+INTERVALO_PURGA = 24 * 60 * 60
+
+
+def _purgar_uma_vez(settings: Settings) -> None:
+    """Uma passada de retenção, em conexão própria e isolada.
+
+    Falha aqui não derruba o serviço: banco travado no meio de uma escrita não
+    é motivo para parar de servir a agenda. Fica registrado no log e tenta de
+    novo no próximo ciclo.
+    """
+    from agenda.storage.purge import purgar
+
+    try:
+        conexao = connect(settings.db_path)
+    except sqlite3.Error as exc:
+        log.warning("purga não rodou: banco indisponível (%s)", exc)
+        return
+    try:
+        resultado = purgar(conexao)
+    except sqlite3.Error as exc:
+        log.warning("purga falhou: %s", exc)
+        return
+    finally:
+        conexao.close()
+    apagados = sum(resultado.por_categoria.values())
+    if apagados or resultado.idempotencia:
+        log.info(
+            "purga: %s linhas de auditoria, %s de idempotência",
+            apagados,
+            resultado.idempotencia,
+        )
+
+
+def _agendar_purga(settings: Settings) -> threading.Event:
+    """Roda a purga no boot e a cada 24h. Devolve o evento que a interrompe."""
+    parar = threading.Event()
+
+    def ciclo() -> None:
+        _purgar_uma_vez(settings)
+        while not parar.wait(INTERVALO_PURGA):
+            _purgar_uma_vez(settings)
+
+    threading.Thread(target=ciclo, name="purga", daemon=True).start()
+    return parar
+
+
 def _preparar_banco(settings: Settings) -> None:
     """Abre (ou cria), migra e fecha o SQLite antes de aceitar requisição."""
     conexao = connect(settings.db_path)
@@ -352,10 +398,12 @@ def main() -> int:
         return 1
 
     _instalar_sinais(servidor)
+    parar_purga = _agendar_purga(settings)
     log.info("agenda ouvindo em %s:%s", settings.host, servidor.server_address[1])
     try:
         servidor.serve_forever(poll_interval=0.2)
     finally:
+        parar_purga.set()
         if not servidor.esperar_ocioso(ESPERA_ENCERRAMENTO):
             log.warning("requisições ativas após %.0fs; encerrando mesmo assim", ESPERA_ENCERRAMENTO)
         servidor.server_close()

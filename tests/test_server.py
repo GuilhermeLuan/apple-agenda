@@ -390,3 +390,40 @@ class RouterTeste(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PurgaNoBootTeste(unittest.TestCase):
+    """A purga de retenção roda no boot, em conexão própria."""
+
+    def test_purga_apaga_auditoria_vencida_no_boot(self):
+        from datetime import datetime, timedelta, timezone
+
+        from agenda.server import _purgar_uma_vez
+        from agenda.storage import db as storage_db
+
+        with tempfile.TemporaryDirectory(prefix="agenda-purga-") as raiz:
+            settings = settings_de_teste(
+                Path(raiz) / "agenda.db", Path(raiz) / "logs"
+            )
+            conn = storage_db.connect(settings.db_path)
+            storage_db.init_db(conn)
+            velho = (datetime.now(timezone.utc) - timedelta(days=200)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            conn.execute(
+                "INSERT INTO audit_log (ts, categoria, acao, resultado) "
+                "VALUES (?, 'escrita', 'event.create', 'success')",
+                (velho,),
+            )
+            conn.close()
+
+            _purgar_uma_vez(settings)
+
+            conn = storage_db.connect(settings.db_path)
+            try:
+                restantes = conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+                ctx = conn.execute("SELECT COUNT(*) FROM purge_ctx").fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(restantes, 0)
+            self.assertEqual(ctx, 0)
