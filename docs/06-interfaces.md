@@ -205,7 +205,29 @@ Repositórios finos, sem regra de negócio: `CalendarsRepo`, `ResourcesRepo`,
 primeiro argumento. UPSERT sempre por chave natural (`calendar_id, uid` em
 resources).
 
-## 9. `tests.base` (QA)
+## 9. `agenda.ics` (Back, INI-10)
+
+```python
+def parse_eventos(raw: bytes, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> list[EventoICS]:
+    """Todos os VEVENT do recurso: mestre + overrides. Nunca descarta componente."""
+
+def parse_evento(raw: bytes, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> EventoICS:
+    """Atalho para recurso de um VEVENT só: devolve o mestre.
+    Recurso com mais de um VEVENT exige `parse_eventos`."""
+
+def gerar_evento(evento: EventoICS, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> bytes: ...
+```
+
+Regra dura: **um recurso CalDAV pode conter vários VEVENT** — o mestre e os
+overrides de série, cada um com `RECURRENCE-ID`. Ler só o primeiro componente
+descarta a ocorrência alterada e a cancelada, e é o defeito mais caro possível
+neste projeto. Quem lê recurso usa `parse_eventos`.
+
+Dia inteiro: `inicio_utc` e `fim_utc` são `date`, não `datetime`, com fim
+exclusivo. A rota emite `"2026-03-10"` e `dia_inteiro: true`. Nenhum datetime
+sem fuso sai do módulo.
+
+## 10. `tests.base` (QA)
 
 ```python
 class AgendaTestCase(unittest.TestCase):
@@ -222,7 +244,7 @@ Fixtures `.ics` em `tests/fixtures/` com nome descritivo
 (`serie_semanal_com_exdate.ics`), e um `tests/fixtures/README.md` dizendo o
 que cada uma prova.
 
-## 10. Definição de pronto (resumo operacional)
+## 11. Definição de pronto (resumo operacional)
 
 Uma issue só muda para `Done` quando: teste passa, `pytest` inteiro verde,
 Revisor aprovou o diff, e o critério de aceite da issue tem evidência. Sem
