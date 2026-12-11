@@ -26,9 +26,10 @@ services:
     restart: unless-stopped
     init: true
 
-    # só loopback: a API não existe fora desta máquina (docs/02-seguranca.md §7.1)
-    ports:
-      - "127.0.0.1:8787:8787"
+    # rede do host: o processo escuta em 127.0.0.1 dentro do próprio container,
+    # então publicar porta por bridge não o alcançaria. Com rede do host ele
+    # fica exatamente no loopback da máquina, que é a decisão do 02 §7.1.
+    network_mode: host
 
     # a senha da Apple é lida do arquivo 600 fora do projeto, nunca de variável no repositório
     env_file:
