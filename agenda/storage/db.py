@@ -17,6 +17,10 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _MARCADOR_UP = "-- +migrate up"
 _MARCADOR_DOWN = "-- +migrate down"
 _NOME_MIGRACAO = re.compile(r"^(\d{3})_[A-Za-z0-9_]+\.sql$")
+_APAGA_TABELA = re.compile(
+    r"^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
 
 # PRAGMA aplicados a cada conexão aberta (05-dados.md §3).
 _PRAGMAS = (
@@ -124,6 +128,10 @@ def rollback_to(conn: sqlite3.Connection, destino: int = 0) -> int:
 
     for versao in sorted((v for v in arquivos if destino < v <= versao_banco), reverse=True):
         _, down = _partes(arquivos[versao])
+        _exigir_tabelas_vazias(conn, versao, down)
+
+    for versao in sorted((v for v in arquivos if destino < v <= versao_banco), reverse=True):
+        _, down = _partes(arquivos[versao])
         _reverter(conn, versao, down)
 
     return current_version(conn)
@@ -210,9 +218,6 @@ def _aplicar(conn: sqlite3.Connection, versao: int, caminho: Path) -> None:
 
 
 def _reverter(conn: sqlite3.Connection, versao: int, down: str) -> None:
-    if "audit_log" in down.lower():
-        _exigir_auditoria_vazia(conn, versao)
-
     def reverter() -> None:
         conn.execute("DELETE FROM schema_version WHERE versao = ?", (versao,))
         for comando in _statements(down):
@@ -245,15 +250,23 @@ def _em_transacao(conn: sqlite3.Connection, rotulo: str, acao) -> None:
         conn.execute("COMMIT")
 
 
-def _exigir_auditoria_vazia(conn: sqlite3.Connection, versao: int) -> None:
-    tem_tabela = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_log'"
-    ).fetchone()
-    if tem_tabela is None:
-        return
-    total = conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
-    if total:
-        raise SchemaError(
-            f"rollback da {versao:03d} recusado: audit_log tem {total} registro(s); "
-            "restaure o backup em vez de reverter"
-        )
+def _exigir_tabelas_vazias(conn: sqlite3.Connection, versao: int, down: str) -> None:
+    """Recusa a volta atrás que apagaria dado real: nesse caso, restaure o backup."""
+    for comando in _statements(down):
+        achado = _APAGA_TABELA.match(comando)
+        if achado is None:
+            continue
+        tabela = achado.group(1)
+        if tabela == "schema_version":
+            continue
+        existe = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (tabela,)
+        ).fetchone()
+        if existe is None:
+            continue
+        total = conn.execute(f'SELECT COUNT(*) FROM "{tabela}"').fetchone()[0]
+        if total:
+            raise SchemaError(
+                f"rollback da {versao:03d} recusado: {tabela} tem {total} registro(s); "
+                "restaure o backup em vez de reverter"
+            )
