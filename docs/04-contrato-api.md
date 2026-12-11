@@ -98,6 +98,10 @@ Degradado ainda é `200`, com motivo:
 
 Erro principal: `503 BANCO_INDISPONIVEL` se o SQLite não abrir. Nunca devolve senha ou token.
 
+Cada item de `checks` tem `status` `ok`, `error` ou `unknown`. `unknown` significa
+"ainda não verificado" e só aparece na v1 antes de a verificação ativa de 5
+minutos rodar; depois disso, ou é `ok`, ou é `error` com `message` em uma linha.
+
 O endpoint não chama a Apple: devolve o resultado da última verificação (ciclo de 5 min ou CLI `healthcheck`), por isso responde em menos de 1s.
 
 ### 4.2 GET /v1/calendars
@@ -532,6 +536,7 @@ Erro principal: `400 CONFIRMACAO_OBRIGATORIA` sem `confirm=true` (nada é apagad
 | `ESCOPO_OCORRENCIA_OBRIGATORIO` | 409 | Este evento é recorrente. Informe scope=occurrence ou scope=series. | Série sem escolha |
 | `CONFLITO_VERSAO` | 409 | O evento mudou desde a sua leitura. Leia de novo e reenvie. | `If-Match` vencido |
 | `IDEMPOTENCIA_CONFLITANTE` | 409 | A mesma Idempotency-Key foi usada com um corpo diferente. | Reuso indevido de chave |
+| `IDEMPOTENCIA_EM_VOO` | 409 | A mesma Idempotency-Key já está em processamento. Aguarde a primeira terminar. | Concorrência com a mesma chave |
 | `PAYLOAD_EXCEDIDO` | 413 | O corpo da requisição passa de 64 KB. | Corpo grande |
 | `FUSO_INVALIDO` | 422 | Fuso inválido. Use um nome IANA, como America/Sao_Paulo. | `tz`/`TZID` desconhecido |
 | `RRULE_NAO_SUPORTADA` | 422 | A regra de recorrência usa um recurso não suportado nesta versão. | Fora do subconjunto do ADR-004 |
@@ -545,6 +550,16 @@ Erro principal: `400 CONFIRMACAO_OBRIGATORIA` sem `confirm=true` (nada é apagad
 | `CONFIRMACAO_PENDENTE` | 503 | A escrita foi enviada, mas a leitura de confirmação falhou. Consulte o id antes de repetir. | PUT aceito, GET de volta falhou |
 
 `429` inclui `Retry-After` em segundos e `X-RateLimit-Remaining`. `503` de escrita garante que o servidor **não** repetiu a operação sozinho.
+
+São 28 códigos de negócio. Além deles, o servidor pode recusar uma requisição
+antes de chegar ao handler, com três códigos de transporte que também usam o
+envelope:
+
+| Código | HTTP | Quando |
+|---|---|---|
+| `HOST_INVALIDO` | 421 | Cabeçalho `Host` diferente de `127.0.0.1:<porta>` ou `localhost:<porta>` |
+| `ORIGEM_PROIBIDA` | 403 | Requisição com qualquer `Origin` presente |
+| `METODO_NAO_PERMITIDO` | 405 | Método não previsto para a rota |
 
 ## 6. Paginação e limites
 
