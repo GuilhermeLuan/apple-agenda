@@ -486,10 +486,15 @@ class IdempotencyRepo:
         conn: sqlite3.Connection,
         *,
         antes_de: datetime | None = None,
-        status: int = 503,
+        status: int = 409,
         limite: timedelta = timedelta(minutes=5),
     ) -> int:
-        """Reserva órfã de crash (status NULL e antiga) vira `failed` (05 §9)."""
+        """Fecha a reserva órfã de crash com `409 IDEMPOTENCIA_EM_VOO` (05 §9).
+
+        A chave ficou em voo e não se sabe se o `PUT` chegou à Apple: repetir
+        às cegas é o risco, e `503` convidaria a um retry que pode duplicar o
+        evento. `409` diz "esta chave não foi resolvida", que é a verdade.
+        """
         corte = para_ts((antes_de or datetime.now(timezone.utc)) - limite)
         cur = conn.execute(
             "UPDATE idempotency SET status = ? "
