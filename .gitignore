@@ -21,3 +21,9 @@ __pycache__/
 
 # sistema
 .DS_Store
+
+# dependências locais de teste
+.deps/
+.pytest_cache/
+__pycache__/
+*.pyc
