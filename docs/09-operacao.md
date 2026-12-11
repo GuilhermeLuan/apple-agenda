@@ -24,15 +24,20 @@ mkdir -p data logs && sudo chown -R 10001:10001 data logs
 o mesmo do processo dentro do container. Sem isso, o container sobe sem
 conseguir gravar banco e log.
 
-## Pendência bloqueante no `docker-compose.yml`
+## Rede e variáveis do compose
 
-O compose define `AGENDA_DB` e `AGENDA_LOG_DIR`, mas o código lê
-`AGENDA_DB_PATH` e `AGENDA_LOGS_DIR` (`agenda/config.py`). Com os nomes atuais,
-o serviço tenta gravar em `/app/data` e `/app/logs`, que estão em sistema de
-arquivos somente leitura, e não sobe. Até o dono do compose corrigir os dois
-nomes, o primeiro `up -d` falha.
+O container usa `network_mode: host`: o processo escuta em `127.0.0.1:8787`
+dentro do próprio espaço de rede, e publicar porta por bridge não o alcançaria
+(o Docker encaminha para o IP do container, onde ele não escuta). Com rede do
+host, a API fica exatamente no loopback da máquina, como o `02` §7.1 exige, e
+não existe `ports:` a conferir.
 
-Confira depois do ajuste:
+Variáveis conferidas contra o `agenda/config.py`: `AGENDA_HOST`, `AGENDA_PORT`,
+`AGENDA_DB_PATH`, `AGENDA_LOGS_DIR`. Não use `AGENDA_DB` nem `AGENDA_LOG_DIR`,
+que era o nome antigo no compose e fazia o serviço tentar gravar em `/app`, que
+é somente leitura.
+
+Confira depois de subir:
 
 ```bash
 docker compose config | grep -E "AGENDA_DB_PATH|AGENDA_LOGS_DIR"
@@ -256,7 +261,7 @@ e `docker compose ps`.
 |---|---|---|
 | Container `exited (2)` com `banco recusado no boot` | SQLite corrompido, disco cheio, migração falhou ou banco de versão mais nova que o código | Ver o log completo. Disco: liberar espaço. Banco novo demais: voltar o código, não o banco. Corrompido: restaurar backup da seção 6, sem apagar `data/` |
 | Container `exited (2)` com `configuração inválida` | `APPLE_ID` ou `APPLE_APP_PASSWORD` vazio no env_file | Editar o arquivo 600 e `docker compose up -d --force-recreate` |
-| Container não sobe e o log cita `/app/data` ou `/app/logs` somente leitura | Nomes de variável do compose divergentes (`AGENDA_DB`, `AGENDA_LOG_DIR`), ver pendência acima | Corrigir o compose e recriar. Temporário: `AGENDA_DB_PATH` e `AGENDA_LOGS_DIR` explícitos |
+| Container não sobe e o log cita `/app/data` ou `/app/logs` somente leitura | Alguém voltou `AGENDA_DB`/`AGENDA_LOG_DIR` no compose | Usar `AGENDA_DB_PATH`/`AGENDA_LOGS_DIR` e recriar o container |
 | `503 CREDENCIAL_APPLE_INVALIDA` | Senha de app errada, revogada ou expirada | Rotação da seção 3: gerar nova, trocar no arquivo 600, recriar, revogar a antiga |
 | `503 APPLE_INDISPONIVEL` | Timeout, erro 5xx da Apple ou rede de saída bloqueada | Nada foi alterado. Repetir depois; se persistir, testar a saída de rede do host e o status do iCloud |
 | `503 BANCO_INDISPONIVEL` no `/v1/health` | Arquivo do banco ausente, vazio ou esquema não migrado | Conferir o volume `./data`, dono 10001 e o log de boot; migração roda sozinha no start |
@@ -271,6 +276,3 @@ e `docker compose ps`.
   Falta o usuário dedicado no host e o aceite do risco A14 se algo rodar como
   `openbot`. Decisão do usuário.
 - **DS5, backup:** cifrar ou excluir a auditoria do backup. Decisão do usuário.
-- **Correção do compose:** renomear `AGENDA_DB`/`AGENDA_LOG_DIR` para
-  `AGENDA_DB_PATH`/`AGENDA_LOGS_DIR`. Bloqueia o primeiro `up -d`; é mudança do
-  dono do `docker-compose.yml`, não desta página.
