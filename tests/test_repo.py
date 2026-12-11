@@ -470,7 +470,9 @@ class TestIdempotency(RepoTestCase):
             self.conn, chave="nova", token_id="t", rota="/v1/events", body_hash="h"
         )
         self.assertEqual(IdempotencyRepo.marcar_orfaos_failed(self.conn), 1)
-        self.assertEqual(IdempotencyRepo.get(self.conn, "velha", "t")["status"], 409)
+        orfa = IdempotencyRepo.get(self.conn, "velha", "t")
+        self.assertEqual(orfa["status"], 503)
+        self.assertIn("CONFIRMACAO_PENDENTE", orfa["resposta_json"])
         self.assertIsNone(IdempotencyRepo.get(self.conn, "nova", "t")["status"])
 
 

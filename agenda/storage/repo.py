@@ -486,20 +486,29 @@ class IdempotencyRepo:
         conn: sqlite3.Connection,
         *,
         antes_de: datetime | None = None,
-        status: int = 409,
         limite: timedelta = timedelta(minutes=5),
     ) -> int:
-        """Fecha a reserva órfã de crash com `409 IDEMPOTENCIA_EM_VOO` (05 §9).
+        """Fecha a reserva órfã de crash com `503 CONFIRMACAO_PENDENTE` (05 §9).
 
-        A chave ficou em voo e não se sabe se o `PUT` chegou à Apple: repetir
-        às cegas é o risco, e `503` convidaria a um retry que pode duplicar o
-        evento. `409` diz "esta chave não foi resolvida", que é a verdade.
+        A chave ficou em voo e o `PUT` pode ter chegado à Apple: o agente tem
+        de consultar o id antes de repetir, e não repetir às cegas. Por isso
+        não é `409 IDEMPOTENCIA_EM_VOO` (que é "ainda voando, espere") nem
+        `503 APPLE_INDISPONIVEL` (que sugere que nada foi escrito).
         """
+        from agenda.errors import CONFIRMACAO_PENDENTE, mensagem, status_de
+
+        corpo = {
+            "ok": False,
+            "error": {
+                "code": CONFIRMACAO_PENDENTE,
+                "message": mensagem(CONFIRMACAO_PENDENTE),
+            },
+        }
         corte = para_ts((antes_de or datetime.now(timezone.utc)) - limite)
         cur = conn.execute(
-            "UPDATE idempotency SET status = ? "
+            "UPDATE idempotency SET status = ?, resposta_json = ? "
             "WHERE status IS NULL AND criado_em < ?",
-            (status, corte),
+            (status_de(CONFIRMACAO_PENDENTE), _json_ou_texto(corpo), corte),
         )
         return cur.rowcount
 
