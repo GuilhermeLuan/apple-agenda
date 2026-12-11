@@ -24,3 +24,8 @@ fixture podre.
 | `titulo_com_escaping.ics` | `SUMMARY`/`LOCATION` com `\,` `\;` `\\` e acentos | Escape RFC 5545 precisa ser desfeito: `Reunião de teste, pauta; revisão \ final` | 1 | 0 | 1 |
 | `descricao_com_quebra_de_linha.ics` | `DESCRIPTION` com `\n` escapado | `\n` literal vira quebra de linha real, não texto com barra invertida | 1 | 0 | 1 |
 | `serie_semanal_europa_atravessa_dst.ics` | Semanal 4x às 09:00 `Europe/Berlin`, de 23/03 a 13/04/2026 | Atravessa o horário de verão: hora local fica 09:00 e o offset muda de +01:00 para +02:00 | 1 | 1 | 4 |
+| `diario_until_inclusivo.ics` | Diário com `UNTIL=20260205T120000Z`, igual a 09:00 local | `UNTIL` é inclusivo na RFC 5545: a ocorrência de 05/02 entra (5 no total) | 1 | 0 | 5 |
+| `semanal_intervalo_2_byday.ics` | `FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=6` | `INTERVAL=2` pula uma semana inteira entre os pares, sem perder o `BYDAY` | 1 | 0 | 6 |
+| `semanal_until_utc_outro_fuso.ics` | Semanal `Europe/Berlin` com `UNTIL=20260406T070000Z` | `UNTIL` com `Z` compara em UTC e inclui a ocorrência de 06/04 (3 no total) | 1 | 1 | 3 |
+| `diario_sem_fim.ics` | `FREQ=DAILY` sem `COUNT` nem `UNTIL` | Série sem fim para na janela consultada, sem laço infinito e sem truncar | 1 | 0 | 90 (01/01 a 31/03/2026) |
+| `regra_bysetpos.ics` | `FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1` | Regra fora do ADR-004: expansão deve recusar com 422 `RRULE_NAO_SUPORTADA` e `details` | 1 | 0 | — (recusada) |
