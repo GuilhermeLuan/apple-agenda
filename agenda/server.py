@@ -30,6 +30,7 @@ from agenda.errors import (
     ValidationError,
     mensagem,
 )
+from agenda.handlers import events
 from agenda.handlers.health import health
 from agenda.router import RequestContext, Router
 from agenda.storage.db import SchemaError, connect, init_db
@@ -277,6 +278,7 @@ def build_router(settings: Settings) -> Router:
     router = Router()
     # Aberto de propósito: o healthcheck do container não tem token (decisão do Líder).
     router.add("GET", "/v1/health", health, scopes=())
+    events.registrar(router)
     return router
 
 
