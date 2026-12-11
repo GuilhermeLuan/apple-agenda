@@ -9,13 +9,14 @@ Base: `01-spec.md` e `03-arquitetura.md`. Contrato fechado para implementação.
 | Base URL | `http://127.0.0.1:8787` |
 | Versão | Prefixo `/v1`; header `X-API-Version: 1` |
 | Auth | `Authorization: Bearer <token>` em todas as rotas |
-| Corpo | JSON UTF-8, `Content-Type: application/json`; máximo 64 KB |
-| Datas | ISO 8601 com offset ou `Z`; dia inteiro em `YYYY-MM-DD` |
+| Corpo | JSON UTF-8, `Content-Type: application/json`; máximo 64 KB; outro tipo, 415 |
+| Datas | ISO 8601 com offset ou `Z`; dia inteiro em `YYYY-MM-DD`; ano 1970-2100; duração máxima de 366 dias |
 | Fuso padrão | `America/Sao_Paulo` quando `tz` não é enviado |
 | IDs | Opacos e estáveis (`cal_`, `evt_`, `rem_`); não parsear fora do servidor |
-| Escrita | `Idempotency-Key` obrigatório nos POST de criação |
+| `revision` | ETag da Apple **verbatim**, incluindo as aspas; enviar em `If-Match` |
+| Escrita | `Idempotency-Key` de 8 a 128 caracteres nos POST de criação |
 | Rastreio | `X-Request-Id` opcional do cliente; servidor gera e devolve `request_id` |
-| Sucesso | `{"ok": true, "data": ..., "meta": ..., "request_id": "..."}` |
+| Sucesso | `{"ok": true, "data": ..., "meta": ..., "request_id": "..."}`; `meta` é omitido quando vazio |
 | Erro | `{"ok": false, "error": {"code", "message", "details"}, "request_id": "..."}` |
 
 Envelope de erro:
@@ -32,6 +33,8 @@ Envelope de erro:
 }
 ```
 
+Resposta: `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `X-Request-Id`. Sem CORS.
+
 ## 2. Escopos
 
 Formato: `<recurso>:<alias>:<ação>` (fonte: `02-seguranca.md` §3.2).
@@ -43,6 +46,7 @@ Formato: `<recurso>:<alias>:<ação>` (fonte: `02-seguranca.md` §3.2).
 | Ação | `read`, `create`, `update`, `delete` |
 
 Escopo separado: `audit:read`, só para token de operador.
+`GET /v1/health` não exige escopo: qualquer token válido basta.
 
 | Exemplo | Permite |
 |---|---|
@@ -60,27 +64,30 @@ alias inexistente recebe 404. Nome do agente na auditoria vem do token, nunca do
 
 ## 3. Rotas
 
-| Versão | Método | Caminho | Escopo | Entrada | Saída | Erros principais |
-|---|---|---|---|---|---|---|
-| v1 | GET | `/v1/health` | read | — | status, versão, checks | 401, 403, 503 |
-| v1 | GET | `/v1/calendars` | read | — | calendários e listas | 401, 403, 503 |
-| v1 | GET | `/v1/events` | read | `from`, `to`, `tz`, `calendar_id` | ocorrências expandidas | 400, 401, 403, 404, 422, 503 |
-| v1 | GET | `/v1/events/{id}` | read | `tz` | evento ou ocorrência | 401, 403, 404, 422, 503 |
-| v1 | POST | `/v1/events` | write | JSON + `Idempotency-Key` | evento criado | 400, 401, 403, 404, 409, 422, 503 |
-| v1 | GET | `/v1/reminders` | read | `list_id`, `tz`, `limit` | lembretes pendentes | 400, 401, 403, 404, 422, 503 |
-| v1 | POST | `/v1/reminders` | write | JSON + `Idempotency-Key` | lembrete criado | 400, 401, 403, 404, 422, 503 |
-| v1 | POST | `/v1/reminders/{id}/complete` | write | `{}` | lembrete concluído | 401, 403, 404, 503 |
-| v1 | GET | `/v1/audit` | read | `from`, `to`, `agent`, `action`, `limit`, `cursor` | registros | 400, 401, 403, 503 |
-| v1.1 | PATCH | `/v1/events/{id}` | write | campos parciais, `scope` | evento atualizado | 400, 401, 403, 404, 409, 422, 503 |
-| v1.1 | DELETE | `/v1/events/{id}` | delete | `confirm=true`, `scope` | evento removido | 400, 401, 403, 404, 409, 503 |
+A coluna **Ação** é a `<ação>` dentro de `<recurso>:<alias>:<ação>`. Saúde não
+tem ação; auditoria usa `audit:read`.
 
-Além dos erros da tabela, qualquer rota pode devolver `429 LIMITE_REQUISICOES` (com `Retry-After`) e `500 ERRO_INTERNO`. Leitura que depende da Apple pode devolver `503 APPLE_INDISPONIVEL` ou `503 CREDENCIAL_APPLE_INVALIDA`.
+| Versão | Método | Caminho | Ação | Entrada | Saída | Erros principais |
+|---|---|---|---|---|---|---|
+| v1 | GET | `/v1/health` | — | — | status, versão, checks | 401, 503 |
+| v1 | GET | `/v1/calendars` | read | — | calendários e listas permitidos | 401, 403, 503 |
+| v1 | GET | `/v1/events` | read | `from`, `to`, `tz`, `calendar_id` | ocorrências expandidas | 400, 401, 403, 404, 422, 429, 503 |
+| v1 | GET | `/v1/events/{id}` | read | `tz` | evento ou ocorrência completo | 401, 403, 404, 422, 429, 503 |
+| v1 | POST | `/v1/events` | create | JSON + `Idempotency-Key` | evento completo + `Location` | 400, 401, 403, 404, 409, 412, 415, 422, 429, 503 |
+| v1 | GET | `/v1/reminders` | read | `list_id`, `tz`, `limit` | lembretes pendentes | 400, 401, 403, 404, 422, 429, 503 |
+| v1 | POST | `/v1/reminders` | create | JSON + `Idempotency-Key` | lembrete completo + `Location` | 400, 401, 403, 404, 409, 412, 415, 422, 429, 503 |
+| v1 | POST | `/v1/reminders/{id}/complete` | update | `{}` | lembrete completo + `meta` | 400, 401, 403, 404, 415, 429, 503 |
+| v1 | GET | `/v1/audit` | audit:read | `from`, `to`, `agent`, `action`, `limit`, `cursor` | registros | 400, 401, 403, 429, 503 |
+| v1.1 | PATCH | `/v1/events/{id}` | update | campos parciais, `If-Match`, `scope` | evento completo | 400, 401, 403, 404, 409, 412, 415, 422, 428, 429, 503 |
+| v1.1 | DELETE | `/v1/events/{id}` | delete + read | `If-Match`, corpo com `confirm_uid`, `scope` | evento removido + overrides | 400, 401, 403, 404, 409, 412, 415, 422, 428, 429, 503 |
+
+Além dos erros da tabela, qualquer rota pode devolver `429 LIMITE_REQUISICOES` (com `Retry-After`) e `500 ERRO_INTERNO`. Leitura que depende da Apple pode devolver `503 APPLE_INDISPONIVEL`, `503 CREDENCIAL_APPLE_INVALIDA` ou `503 SERVICO_SOBRECARGA`.
 
 ## 4. Detalhe por rota
 
 ### 4.1 GET /v1/health
 
-Requisição:
+Qualquer token válido; não exige escopo. Requisição:
 
 ```http
 GET /v1/health HTTP/1.1
@@ -122,7 +129,7 @@ O endpoint não chama a Apple: devolve o resultado da última verificação (cic
 
 ### 4.2 GET /v1/calendars
 
-Requisição:
+Exige ao menos um `events:<alias>:read` ou `reminders:<alias>:read`. Devolve só os aliases permitidos; sem lista parcial dos demais.
 
 ```http
 GET /v1/calendars HTTP/1.1
@@ -144,7 +151,7 @@ Resposta `200`:
 }
 ```
 
-Erro principal: `503 APPLE_INDISPONIVEL` (sem lista parcial).
+Erro principal: `503 APPLE_INDISPONIVEL` (sem lista parcial). Token sem nenhum `read`: `403 ESCOPO_INSUFICIENTE`.
 
 ### 4.3 GET /v1/events
 
@@ -156,8 +163,6 @@ Parâmetros:
 | `to` | sim | `YYYY-MM-DD`, inclusivo; `to - from + 1 <= 90` dias |
 | `tz` | não | IANA; padrão `America/Sao_Paulo` |
 | `calendar_id` | não | filtra um calendário de eventos |
-
-Requisição:
 
 ```http
 GET /v1/events?from=2026-12-11&to=2026-12-17&tz=America/Sao_Paulo HTTP/1.1
@@ -225,14 +230,12 @@ Erros principais:
 - `422 FUSO_INVALIDO`.
 - `422 RRULE_NAO_SUPORTADA` com `details.items = [{"event_id": "...", "rule": "..."}]`; nada parcial.
 - `422 RECORRENCIA_NAO_SUPORTADA` para `RDATE` ou `RECURRENCE-ID;RANGE=THISANDFUTURE`.
-- `422 RESULTADO_MUITO_GRANDE` acima de 1.000 ocorrências.
+- `422 RESULTADO_MUITO_GRANDE` acima de 1.000 ocorrências **ou** de 1 MiB de resposta; nunca trunca.
 - `503 APPLE_INDISPONIVEL`.
 
 ### 4.4 GET /v1/events/{id}
 
 `id` aceita evento único, mestre de série ou ocorrência (`evt_..._20261215T170000Z`). Parâmetro `tz` opcional.
-
-Requisição:
 
 ```http
 GET /v1/events/evt_9a02f1c7d8e34b605a1c2d3e?tz=America/Sao_Paulo HTTP/1.1
@@ -267,7 +270,7 @@ Erro principal:
 
 ### 4.5 POST /v1/events
 
-Cabeçalhos: `Idempotency-Key: <uuid>` obrigatório.
+Cabeçalhos: `Idempotency-Key: <8-128 caracteres>` obrigatório.
 
 ```http
 POST /v1/events HTTP/1.1
@@ -292,32 +295,46 @@ Corpo:
 }
 ```
 
-Resposta `201` com header `Location: /v1/events/{id}` e o evento confirmado por leitura de volta:
+`recurrence.rule` aceita o subconjunto do ADR-004: `FREQ=DAILY/WEEKLY/MONTHLY/YEARLY`, `INTERVAL`, `COUNT`/`UNTIL`, `BYDAY` e `WKST=MO`. `RDATE` e `RECURRENCE-ID;RANGE=THISANDFUTURE` não entram na v1 e retornam `422 RECORRENCIA_NAO_SUPORTADA`; outras propriedades retornam `422 RRULE_NAO_SUPORTADA`. O servidor envia `If-None-Match: *` no PUT à Apple; se o UID já existir, retorna `412 PRECONDICAO_FALHOU` e não sobrescreve.
+
+Resposta `201` com header `Location: /v1/events/{id}` e o evento completo (mesmo schema de 4.3):
 
 ```json
 {
   "ok": true,
   "data": {
     "id": "evt_4b1c9e0a7d2f6c3581a0e4b7",
+    "uid": "3F2504E0-4F89-11D3-9A0C-0305E82C3301",
     "calendar_id": "cal_7f3a91c2b4de",
     "title": "Reunião de arquitetura",
     "start": "2026-12-15T17:00:00Z",
     "end": "2026-12-15T18:00:00Z",
+    "start_local": "2026-12-15T14:00:00-03:00",
+    "end_local": "2026-12-15T15:00:00-03:00",
+    "timezone": "America/Sao_Paulo",
     "all_day": false,
+    "location": "Sala 2",
+    "notes": "Levar o contrato da API.",
+    "status": "confirmed",
     "recurrence": {"rule": "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "series_id": "evt_4b1c9e0a7d2f6c3581a0e4b7", "occurrence_id": null},
-    "revision": "\"etag-new1\""
+    "revision": "\"etag-new1\"",
+    "updated_at": "2026-12-11T12:00:00Z"
   },
   "request_id": "req_01J9Z8KC"
 }
 ```
 
-Erro principal: `409 IDEMPOTENCIA_CONFLITANTE` quando a chave repete com corpo diferente. `400 VALIDACAO_FALHOU` para título vazio ou `end` antes de `start`. `404 CALENDARIO_NAO_ENCONTRADO` para `calendar_id` inválido. `503 CONFIRMACAO_PENDENTE` quando a Apple aceitou o PUT mas a leitura de volta falhou; `details.id` permite conferir sem repetir.
+Erros principais:
+- `400 PARAMETROS_OBRIGATORIOS`/`400 VALIDACAO_FALHOU` para campo ausente ou inválido (título vazio, `end` antes de `start`).
+- `404 CALENDARIO_NAO_ENCONTRADO`.
+- `409 IDEMPOTENCIA_CONFLITANTE`/`409 IDEMPOTENCIA_EM_VOO` (ver 4.12).
+- `412 PRECONDICAO_FALHOU` se o UID gerado colidir; o servidor não sobrescreve.
+- `422 FUSO_INVALIDO`, `422 RRULE_NAO_SUPORTADA`, `422 RECORRENCIA_NAO_SUPORTADA`.
+- `503 APPLE_INDISPONIVEL` só quando nada foi escrito; `503 CONFIRMACAO_PENDENTE` quando o PUT pode ter sido aplicado, com `details.id` se conhecido.
 
 ### 4.6 GET /v1/reminders
 
-Parâmetros: `list_id` (opcional), `tz` (opcional), `limit` (padrão 100, máximo 200). Só pendentes.
-
-Requisição:
+Parâmetros: `list_id` (opcional), `tz` (opcional), `limit` (padrão 100, máximo 500). Só pendentes.
 
 ```http
 GET /v1/reminders?tz=America/Sao_Paulo&limit=100 HTTP/1.1
@@ -347,15 +364,18 @@ Resposta `200`:
     ],
     "count": 1
   },
+  "meta": {"total": 1, "has_more": false},
   "request_id": "req_01J9Z8K8"
 }
 ```
 
-Sem vencimento: `"due": null, "due_local": null`, ordenado ao fim. Erros principais: `404 CALENDARIO_NAO_ENCONTRADO` para `list_id` inválido, `422 FUSO_INVALIDO` e `503 APPLE_INDISPONIVEL`.
+Sem vencimento: `"due": null, "due_local": null`, ordenado ao fim. `meta.total` é o total de pendentes; `meta.has_more` indica se há mais que o `limit`. O máximo de 500 é o volume do aceite (`01-spec.md` §5); a resposta ainda respeita 1 MiB e devolve `422 RESULTADO_MUITO_GRANDE` se passar.
+
+Erros principais: `404 CALENDARIO_NAO_ENCONTRADO` para `list_id` inválido, `422 FUSO_INVALIDO` e `503 APPLE_INDISPONIVEL`.
 
 ### 4.7 POST /v1/reminders
 
-Cabeçalhos: `Idempotency-Key: <uuid>` obrigatório.
+Cabeçalhos: `Idempotency-Key: <8-128 caracteres>` obrigatório.
 
 ```http
 POST /v1/reminders HTTP/1.1
@@ -376,17 +396,22 @@ Corpo:
 }
 ```
 
-Resposta `201` com `Location: /v1/reminders/{id}` e o lembrete confirmado:
+Resposta `201` com `Location: /v1/reminders/{id}` e o lembrete completo (mesmo schema de 4.6):
 
 ```json
 {
   "ok": true,
   "data": {
     "id": "rem_6d1f0a9c3b7e5284a1c0d9f2",
+    "uid": "B7E1C2D3-0000-4000-8000-000000000003",
     "list_id": "cal_2c8d40e6a1b9",
     "title": "Pagar conta de luz",
     "due": "2026-12-12T21:00:00Z",
+    "due_local": "2026-12-12T18:00:00-03:00",
     "completed": false,
+    "completed_at": null,
+    "notes": "Valor: R$ 180,00",
+    "priority": 5,
     "revision": "\"etag-new2\""
   },
   "request_id": "req_01J9Z8KD"
@@ -395,11 +420,9 @@ Resposta `201` com `Location: /v1/reminders/{id}` e o lembrete confirmado:
 
 `list_id` pode ser omitido se existir exatamente uma lista de lembretes; com zero ou mais de uma, `400 PARAMETROS_OBRIGATORIOS`.
 
-Erro principal: `400 VALIDACAO_FALHOU` sem título; `404 CALENDARIO_NAO_ENCONTRADO` para `list_id` inválido; `422 FUSO_INVALIDO` em `due` sem offset válido.
+Erros principais: `400 VALIDACAO_FALHOU` sem título; `404 CALENDARIO_NAO_ENCONTRADO` para `list_id` inválido; `409 IDEMPOTENCIA_*`; `412 PRECONDICAO_FALHOU` em colisão de UID; `422 FUSO_INVALIDO` em `due` sem offset válido; `503 APPLE_INDISPONIVEL`/`503 CONFIRMACAO_PENDENTE` como em 4.5.
 
 ### 4.8 POST /v1/reminders/{id}/complete
-
-Requisição:
 
 ```http
 POST /v1/reminders/rem_6d1f0a9c3b7e5284a1c0d9f2/complete HTTP/1.1
@@ -409,35 +432,41 @@ Content-Type: application/json
 {}
 ```
 
-Corpo vazio `{}`. Idempotente por natureza.
+Corpo vazio `{}`. Corpo não vazio ou `Content-Type` diferente de JSON: `400 VALIDACAO_FALHOU`/`415 TIPO_CONTEUDO_INVALIDO`. Idempotente por natureza.
 
-Resposta `200`:
+Resposta `200` com o lembrete completo e `meta.already_completed`:
 
 ```json
 {
   "ok": true,
   "data": {
     "id": "rem_6d1f0a9c3b7e5284a1c0d9f2",
+    "uid": "B7E1C2D3-0000-4000-8000-000000000003",
+    "list_id": "cal_2c8d40e6a1b9",
+    "title": "Pagar conta de luz",
+    "due": "2026-12-12T21:00:00Z",
+    "due_local": "2026-12-12T18:00:00-03:00",
     "completed": true,
-    "completed_at": "2026-12-11T12:05:00Z"
+    "completed_at": "2026-12-11T12:05:00Z",
+    "notes": "Valor: R$ 180,00",
+    "priority": 5,
+    "revision": "\"etag-new3\""
   },
   "meta": {"already_completed": false},
   "request_id": "req_01J9Z8K9"
 }
 ```
 
-Repetir devolve `200` com `already_completed: true` e a mesma data. Erro principal: `404 LEMBRETE_NAO_ENCONTRADO`.
+Repetir devolve `200` com `already_completed: true` e a mesma data. Erro principal: `404 LEMBRETE_NAO_ENCONTRADO`; corpo não vazio, `400 VALIDACAO_FALHOU`; `Content-Type` diferente de JSON, `415 TIPO_CONTEUDO_INVALIDO`.
 
 ### 4.9 GET /v1/audit
 
-Parâmetros: `from`/`to` (ISO 8601, padrão últimas 24h, máximo 90 dias), `agent`, `action`, `limit` (padrão 50, máximo 200), `cursor`.
+Parâmetros: `from`/`to` (ISO 8601, padrão últimas 24h, máximo 90 dias; `from` inclusivo, `to` exclusivo), `agent`, `action`, `limit` (padrão 50, máximo 100), `cursor`.
 
 Ações: `event.create`, `event.update`, `event.delete`, `reminder.create`, `reminder.complete`.
 
-Requisição:
-
 ```http
-GET /v1/audit?from=2026-12-01T00:00:00Z&to=2026-12-11T23:59:59Z&agent=resumo-diario&limit=50 HTTP/1.1
+GET /v1/audit?from=2026-12-01T00:00:00Z&to=2026-12-12T00:00:00Z&agent=resumo-diario&limit=50 HTTP/1.1
 Authorization: Bearer <token>
 ```
 
@@ -453,7 +482,7 @@ Resposta `200`:
         "at": "2026-12-11T12:00:00Z",
         "agent": "resumo-diario",
         "action": "event.create",
-        "target": {"type": "event", "id": "evt_4b1c9e0a7d2f6c3581a0e4b7", "calendar_id": "cal_7f3a91c2b4de"},
+        "target": {"type": "event", "id": "evt_4b1c9e0a7d2f6c3581a0e4b7", "alias": "pessoal", "uid": "3F2504E0-4F89-11D3-9A0C-0305E82C3301", "calendar_id": "cal_7f3a91c2b4de"},
         "result": "success",
         "request_id": "req_01J9Z8K3",
         "summary_before": null,
@@ -467,14 +496,14 @@ Resposta `200`:
 }
 ```
 
-`result`: `success`, `failed` ou `unknown` (processo caiu no meio). Erro principal: `400 JANELA_EXCEDIDA`.
+`result`: `success`, `failed` ou `unknown` (processo caiu no meio); `pending` não é resultado de API. O cursor é opaco (`base64url` de `v1|audit_id|fingerprint`) e ordena por `audit_id DESC`; o `fingerprint` cobre `from,to,agent,action`, e cursor com filtro diferente retorna `400 REQUISICAO_INVALIDA`. Com filtro fixo, `audit_id < cursor` não repete nem pula; linha nova tem id maior e fica fora das páginas seguintes. O purge pode remover linha antes de ela aparecer; é a única perda por desenho.
+
+Erros principais: `400 JANELA_EXCEDIDA`, `400 REQUISICAO_INVALIDA` para cursor/filtro inválido, `503 BANCO_INDISPONIVEL`.
 
 ### 4.10 PATCH /v1/events/{id} (v1.1)
 
-Cabeçalhos: `If-Match: <revision>` opcional; se enviado e vencido, `409 CONFLITO_VERSAO`.
+Cabeçalhos: `If-Match: <revision>` **obrigatório**; sem ele, `428 PRECONDICAO_NECESSARIA`; ETag vencido, `412 PRECONDICAO_FALHOU`.
 Parâmetro de query: `scope=occurrence|series` conforme a tabela abaixo.
-
-Regra de série:
 
 | Situação | `scope` | Efeito |
 |---|---|---|
@@ -482,8 +511,9 @@ Regra de série:
 | Série inteira | `series` + id do mestre | Atualiza o mestre, preserva overrides |
 | Uma ocorrência | `occurrence` + id da ocorrência | Cria/atualiza override com `RECURRENCE-ID` |
 | Recorrente sem `scope` | — | `409 ESCOPO_OCORRENCIA_OBRIGATORIO` |
+| `series` com id de ocorrência, ou `occurrence` com id de mestre | — | `400 VALIDACAO_FALHOU` |
 
-Corpo (só campos enviados; `recurrence: null` remove a série):
+Corpo (só campos enviados; `recurrence: null` remove a série, mas série com overrides retorna `409 EDICAO_BLOQUEADA`):
 
 ```json
 {"title": "Reunião de arquitetura (nova sala)", "location": "Sala 4"}
@@ -491,91 +521,160 @@ Corpo (só campos enviados; `recurrence: null` remove a série):
 
 Requisição completa: `PATCH /v1/events/evt_4b1c..._20261215T170000Z?scope=occurrence`.
 
-Resposta `200` com o evento atualizado:
+Resposta `200` com o evento completo (mesmo schema de 4.3):
 
 ```json
 {
   "ok": true,
   "data": {
     "id": "evt_4b1c9e0a7d2f6c3581a0e4b7_20261215T170000Z",
+    "uid": "3F2504E0-4F89-11D3-9A0C-0305E82C3301",
+    "calendar_id": "cal_7f3a91c2b4de",
     "title": "Reunião de arquitetura (nova sala)",
-    "location": "Sala 4",
     "start": "2026-12-15T17:00:00Z",
     "end": "2026-12-15T18:00:00Z",
-    "revision": "\"etag-new3\"",
+    "start_local": "2026-12-15T14:00:00-03:00",
+    "end_local": "2026-12-15T15:00:00-03:00",
+    "timezone": "America/Sao_Paulo",
+    "all_day": false,
+    "location": "Sala 4",
+    "notes": "Levar o contrato da API.",
+    "status": "confirmed",
+    "recurrence": {"rule": "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "series_id": "evt_4b1c9e0a7d2f6c3581a0e4b7", "occurrence_id": "2026-12-15T17:00:00Z"},
+    "revision": "\"etag-new4\"",
     "updated_at": "2026-12-11T12:10:00Z"
   },
   "request_id": "req_01J9Z8KE"
 }
 ```
 
-Erro principal: `409 ESCOPO_OCORRENCIA_OBRIGATORIO`; a escrita não acontece.
+Erros principais: `400 VALIDACAO_FALHOU` (UID/calendário imutável, `scope` incompatível), `409 ESCOPO_OCORRENCIA_OBRIGATORIO`, `409 EDICAO_BLOQUEADA` (convidados/anexo, propriedade não preservável, série com overrides), `412`, `428`, `422` de fuso/RRULE, `503 CONFIRMACAO_PENDENTE` se o PUT pode ter sido aplicado.
 
 ### 4.11 DELETE /v1/events/{id} (v1.1)
 
-Parâmetros: `confirm=true` obrigatório; `scope=occurrence|series` para recorrente.
+Cabeçalhos: `If-Match: <revision>` **obrigatório**; sem ele, `428 PRECONDICAO_NECESSARIA`; ETag vencido, `412 PRECONDICAO_FALHOU`.
+Corpo: `{"confirm_uid": "<UID do alvo>"}`; ausente ou diferente do UID do alvo, `400 CONFIRMACAO_OBRIGATORIA`.
+Parâmetro: `scope=occurrence|series` para recorrente; sem ele, `409 ESCOPO_OCORRENCIA_OBRIGATORIO`.
 
 ```http
-DELETE /v1/events/evt_4b1c9e0a7d2f6c3581a0e4b7_20261215T170000Z?confirm=true&scope=occurrence HTTP/1.1
+DELETE /v1/events/evt_4b1c9e0a7d2f6c3581a0e4b7_20261215T170000Z?scope=occurrence HTTP/1.1
 Authorization: Bearer <token>
+Content-Type: application/json
+If-Match: "etag-abc123"
+
+{"confirm_uid": "3F2504E0-4F89-11D3-9A0C-0305E82C3301"}
 ```
 
-Resposta `200`:
+Resposta `200` com o evento removido completo e os overrides removidos:
 
 ```json
 {
   "ok": true,
-  "data": {"deleted": {"id": "evt_4b1c9e0a7d2f6c3581a0e4b7_20261215T170000Z", "title": "Reunião de arquitetura", "start": "2026-12-15T17:00:00Z", "end": "2026-12-15T18:00:00Z"}},
+  "data": {
+    "deleted": {
+      "id": "evt_4b1c9e0a7d2f6c3581a0e4b7_20261215T170000Z",
+      "uid": "3F2504E0-4F89-11D3-9A0C-0305E82C3301",
+      "calendar_id": "cal_7f3a91c2b4de",
+      "title": "Reunião de arquitetura",
+      "start": "2026-12-15T17:00:00Z",
+      "end": "2026-12-15T18:00:00Z",
+      "start_local": "2026-12-15T14:00:00-03:00",
+      "end_local": "2026-12-15T15:00:00-03:00",
+      "timezone": "America/Sao_Paulo",
+      "all_day": false,
+      "location": "Sala 2",
+      "notes": "Levar o contrato da API.",
+      "status": "confirmed",
+      "recurrence": {"rule": "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "series_id": "evt_4b1c9e0a7d2f6c3581a0e4b7", "occurrence_id": "2026-12-15T17:00:00Z"},
+      "revision": "\"etag-abc123\"",
+      "updated_at": "2026-12-11T12:00:00Z"
+    },
+    "overrides": []
+  },
   "request_id": "req_01J9Z8KB"
 }
 ```
 
-Erro principal: `400 CONFIRMACAO_OBRIGATORIA` sem `confirm=true` (nada é apagado). Série com overrides apaga mestre e overrides; o log guarda o conteúdo de todos.
+`scope=series` exige `confirm_uid` do mestre e apaga o mestre e todos os overrides; `scope=occurrence` apaga só a ocorrência. `scope=series` é a confirmação adicional da série: não há flag extra. Evento com `ATTENDEE`, `ORGANIZER` ou `ATTACH` retorna `409 EDICAO_BLOQUEADA` e não é apagado. Um evento por chamada; não existe rota de lote (`405`). O log guarda o conteúdo de todos os removidos.
+
+Erros principais: `400 CONFIRMACAO_OBRIGATORIA`, `404 EVENTO_NAO_ENCONTRADO`, `409 ESCOPO_OCORRENCIA_OBRIGATORIO`/`409 EDICAO_BLOQUEADA`, `412`, `428`, `503 CONFIRMACAO_PENDENTE` se o DELETE pode ter sido aplicado.
+
+### 4.12 Idempotência
+
+`Idempotency-Key` tem 8 a 128 caracteres e vale 24h. A chave é única por `(chave, token_id, rota)`; o corpo canônico é o JSON sem chave duplicada, com chaves ordenadas, separadores `,`/`:` e UTF-8, resumido em SHA-256. O replay devolve a resposta original: 2xx volta como sucesso, 4xx/503 volta como o mesmo erro. O servidor nunca repete PUT/DELETE sozinho.
+
+| Caso | Condição | Resposta | Banco |
+|---|---|---|---|
+| Replay | mesma chave/token/rota/corpo, `status` 2xx | original + `Idempotent-Replay: true` | não altera |
+| Em voo | mesma chave/corpo, `status NULL`, ≤5 min | `409 IDEMPOTENCIA_EM_VOO` | não altera |
+| Conflito | corpo diferente na mesma rota | `409 IDEMPOTENCIA_CONFLITANTE` | não altera |
+| Terminal | mesma chave/corpo, `status` 4xx ou 503 | replay do 4xx/503 | não altera |
+| Antes do envio | DNS/TLS/conexão antes do PUT | `503 APPLE_INDISPONIVEL` | apaga a linha; chave livre |
+| Órfão | `status NULL`, >5 min no boot | `503 CONFIRMACAO_PENDENTE` | `status=503` + resposta; audit `unknown` |
+
+### 4.13 Apple: o que vira 503
+
+`APPLE_INDISPONIVEL` só é usado quando é certo que nada foi escrito. `CONFIRMACAO_PENDENTE` é usado quando o PUT/DELETE pode ter sido aplicado; devolve `uid` e `id` quando conhecido e manda consultar antes de repetir.
+
+| Falha | Retry | Resposta |
+|---|---|---|
+| DNS/TLS/conexão, ou 400/outro 4xx antes do envio | 0 | `503 APPLE_INDISPONIVEL`; chave livre |
+| GET/REPORT timeout ou 5xx | 2 | `503 APPLE_INDISPONIVEL`; nada escrito |
+| PUT/DELETE timeout ou 5xx | 0 | `503 CONFIRMACAO_PENDENTE`; chave 503; audit `unknown` |
+| 401/403 | 0 | `503 CREDENCIAL_APPLE_INVALIDA`; chave livre |
+| 412 | 0 | `412 PRECONDICAO_FALHOU`; chave terminal |
+| 404 | 0 | `404 EVENTO_NAO_ENCONTRADO`/`404 CALENDARIO_NAO_ENCONTRADO`; chave terminal |
+| 429, circuito aberto ou fila cheia | 0 | `503 APPLE_INDISPONIVEL`/`503 SERVICO_SOBRECARGA` + `Retry-After` |
 
 ## 5. Catálogo de erros
 
+São **32 códigos de negócio + 4 de transporte = 36**. `CONFLITO_VERSAO` foi removido; ETag vencido agora é `412 PRECONDICAO_FALHOU`. `ETAG_DESATUALIZADO` não é código de API: era alias interno e não deve ser emitido.
+
 | Código | HTTP | Mensagem pt-BR | Quando |
 |---|---|---|---|
-| `REQUISICAO_INVALIDA` | 400 | A requisição não pôde ser lida. Verifique o JSON e os parâmetros. | JSON malformado, query inválida |
+| `REQUISICAO_INVALIDA` | 400 | A requisição não pôde ser lida. Verifique o JSON e os parâmetros. | JSON malformado, query/cursor inválido |
 | `PARAMETROS_OBRIGATORIOS` | 400 | Informe os campos obrigatórios: {campos}. | Falta campo/parâmetro |
 | `JANELA_EXCEDIDA` | 400 | O período máximo por consulta é de 90 dias. | `from`/`to` acima do limite |
-| `CONFIRMACAO_OBRIGATORIA` | 400 | Para apagar, envie confirm=true. A exclusão é definitiva. | DELETE sem confirmação |
+| `CONFIRMACAO_OBRIGATORIA` | 400 | Para apagar, envie confirm_uid com o UID do evento. A exclusão é definitiva. | DELETE sem confirmação ou com UID diferente |
 | `IDEMPOTENCY_KEY_AUSENTE` | 400 | Envie o header Idempotency-Key para criar com segurança. | POST de criação sem chave |
-| `VALIDACAO_FALHOU` | 400 | Um ou mais campos são inválidos. | Título vazio, fim antes do início, prioridade fora de 0-9 |
+| `VALIDACAO_FALHOU` | 400 | Um ou mais campos são inválidos. | Título vazio, fim antes do início, prioridade fora de 0-9, UID/calendário alterado |
 | `TOKEN_AUSENTE` | 401 | Token de acesso ausente. | Sem `Authorization` |
 | `TOKEN_INVALIDO` | 401 | Token de acesso inválido ou revogado. | Token desconhecido/expirado |
-| `ESCOPO_INSUFICIENTE` | 403 | Este token não tem o escopo necessário para a operação. | Ex.: read tentando escrever |
+| `ESCOPO_INSUFICIENTE` | 403 | Este token não tem o escopo necessário para a operação. | Ação/alias fora do escopo |
 | `ROTA_NAO_ENCONTRADA` | 404 | Rota não encontrada. | Caminho inexistente |
 | `EVENTO_NAO_ENCONTRADO` | 404 | Evento não encontrado. | Id ausente ou removido |
 | `LEMBRETE_NAO_ENCONTRADO` | 404 | Lembrete não encontrado. | Id ausente ou removido |
 | `CALENDARIO_NAO_ENCONTRADO` | 404 | Calendário ou lista não encontrado. | `calendar_id`/`list_id` inválido |
 | `ESCOPO_OCORRENCIA_OBRIGATORIO` | 409 | Este evento é recorrente. Informe scope=occurrence ou scope=series. | Série sem escolha |
-| `CONFLITO_VERSAO` | 409 | O evento mudou desde a sua leitura. Leia de novo e reenvie. | `If-Match` vencido |
 | `IDEMPOTENCIA_CONFLITANTE` | 409 | A mesma Idempotency-Key foi usada com um corpo diferente. | Reuso indevido de chave |
 | `IDEMPOTENCIA_EM_VOO` | 409 | A mesma Idempotency-Key já está em processamento. Aguarde a primeira terminar. | Concorrência com a mesma chave |
+| `EDICAO_BLOQUEADA` | 409 | Este evento não pode ser alterado com segurança: {motivo}. | Convidados/anexo, propriedade não preservável, série com overrides |
+| `PRECONDICAO_FALHOU` | 412 | O recurso mudou ou o identificador já existe; leia de novo. | ETag vencido ou UID existente |
 | `PAYLOAD_EXCEDIDO` | 413 | O corpo da requisição passa de 64 KB. | Corpo grande |
+| `TIPO_CONTEUDO_INVALIDO` | 415 | Envie Content-Type: application/json. | Content-Type ausente ou diferente |
 | `FUSO_INVALIDO` | 422 | Fuso inválido. Use um nome IANA, como America/Sao_Paulo. | `tz`/`TZID` desconhecido |
 | `RRULE_NAO_SUPORTADA` | 422 | A regra de recorrência usa um recurso não suportado nesta versão. | Fora do subconjunto do ADR-004 |
 | `RECORRENCIA_NAO_SUPORTADA` | 422 | Esta forma de recorrência não é suportada nesta versão. | `RDATE`, `RECURRENCE-ID;RANGE=THISANDFUTURE` |
-| `RESULTADO_MUITO_GRANDE` | 422 | A consulta gera mais de 1.000 ocorrências. Reduza o período. | Expansão acima do teto |
+| `RESULTADO_MUITO_GRANDE` | 422 | A consulta gera mais de 1.000 ocorrências ou passa de 1 MiB. Reduza o período ou o limit. | Expansão/resposta acima do teto |
+| `PRECONDICAO_NECESSARIA` | 428 | Envie If-Match com a revision lida. | PATCH/DELETE sem `If-Match` |
 | `LIMITE_REQUISICOES` | 429 | Muitas requisições em pouco tempo. Aguarde e tente de novo. | Rate limit por token |
 | `ERRO_INTERNO` | 500 | Erro interno. Tente de novo e informe o request_id se persistir. | Falha inesperada |
-| `APPLE_INDISPONIVEL` | 503 | O calendário da Apple está indisponível no momento. Nada foi alterado. | Timeout, 5xx ou 4xx da Apple |
+| `APPLE_INDISPONIVEL` | 503 | O calendário da Apple está indisponível; nada foi alterado. | GET/REPORT, ou falha antes do PUT |
 | `CREDENCIAL_APPLE_INVALIDA` | 503 | A credencial da Apple foi recusada. O operador precisa atualizar a senha de app. | 401/403 da Apple |
 | `BANCO_INDISPONIVEL` | 503 | O banco local está indisponível. Tente de novo. | SQLite travado/fechado |
-| `CONFIRMACAO_PENDENTE` | 503 | A escrita foi enviada, mas a leitura de confirmação falhou. Consulte o id antes de repetir. | PUT aceito, GET de volta falhou |
+| `CONFIRMACAO_PENDENTE` | 503 | A escrita pode ter sido aplicada. Consulte o id antes de repetir. | PUT/DELETE timeout/5xx, ou leitura de volta falhou |
+| `SERVICO_SOBRECARGA` | 503 | Serviço sobrecarregado; tente em alguns segundos. | Fila da Apple cheia/circuito aberto |
 
-`429` inclui `Retry-After` em segundos e `X-RateLimit-Remaining`. `503` de escrita garante que o servidor **não** repetiu a operação sozinho.
-
-São 28 códigos de negócio. Além deles, o servidor pode recusar uma requisição
-antes de chegar ao handler, com três códigos de transporte que também usam o
-envelope:
+Transporte, antes do handler:
 
 | Código | HTTP | Quando |
 |---|---|---|
-| `HOST_INVALIDO` | 421 | Cabeçalho `Host` diferente de `127.0.0.1:<porta>` ou `localhost:<porta>` |
 | `ORIGEM_PROIBIDA` | 403 | Requisição com qualquer `Origin` presente |
-| `METODO_NAO_PERMITIDO` | 405 | Método não previsto para a rota |
+| `METODO_NAO_PERMITIDO` | 405 | Método não previsto para a rota; `Allow` quando fizer sentido |
+| `HOST_INVALIDO` | 421 | `Host` diferente de `127.0.0.1:<porta>` ou `localhost:<porta>` |
+| `CABECALHOS_EXCEDIDOS` | 431 | Mais de 8 KiB ou 50 cabeçalhos |
+
+`429` inclui `Retry-After` em segundos e `X-RateLimit-Remaining`. `503` de escrita garante que o servidor **não** repetiu a operação sozinho.
 
 ## 6. Paginação e limites
 
@@ -583,15 +682,19 @@ envelope:
 |---|---|
 | Janela de eventos | 90 dias inclusivos por chamada; acima: `400 JANELA_EXCEDIDA` |
 | Ocorrências por resposta | 1.000; acima: `422 RESULTADO_MUITO_GRANDE` (nunca trunca) |
-| Calendários por resposta | Todos (volume atual: 5) |
-| Lembretes por resposta | `limit` padrão 100, máximo 200 |
-| Auditoria | `limit` padrão 50, máximo 200; cursor opaco; janela máxima 90 dias |
-| Corpo da requisição | 64 KB |
-| `title` | 1 a 255 caracteres |
+| Resposta | 1 MiB; acima: `422 RESULTADO_MUITO_GRANDE` (o cliente reduz a janela; 500 seria falha do servidor) |
+| Calendários por resposta | Todos os permitidos (volume atual: 5) |
+| Lembretes por resposta | `limit` padrão 100, máximo 500 (volume do aceite, `01-spec.md` §5); `meta.total/has_more` |
+| Auditoria | `limit` padrão 50, máximo 100; cursor opaco por `audit_id`; janela máxima 90 dias |
+| Corpo da requisição | 64 KB; acima: `413 PAYLOAD_EXCEDIDO` |
+| Cabeçalhos | 8 KiB no total e 50 campos; acima: `431 CABECALHOS_EXCEDIDOS` |
+| URL e query | 2 KiB; acima: `400 REQUISICAO_INVALIDA` |
+| `title` | 1 a 255 caracteres, sem CR/LF/controle |
 | `location` | até 255 caracteres |
-| `notes` | até 4.000 caracteres |
+| `notes` | até 8.000 caracteres |
 | `recurrence.rule` | até 512 caracteres |
-| Rate limit | 60 leituras/min e 20 escritas/min por token; burst 10 |
-| Timeout do cliente | 30s para escrita; 10s para leitura |
-
-Paginação da auditoria: `cursor` é opaco (base64 de `timestamp|id`); `has_more=false` e `next_cursor=null` no fim. A ordem é do mais recente para o mais antigo. Eventos e lembretes não paginam na v1; o teto de ocorrências e o `limit` bastam no volume previsto.
+| Datas | ano 1970-2100; duração máxima de 366 dias |
+| Rate limit | 120 leituras/min e 30 escritas/min por token; burst 20/5; exclusão 10/min; consulta >30 dias 6/min; audit 10/min; saúde 30/min (detalhe em `02 §7.2`) |
+| Timeout do cliente | 35s para escrita; 25s para leitura (cobre sync de 20s + margem) |
+| Host/Origin/método | `Host` exato (421); qualquer `Origin` (403); allowlist de método (405) |
+| `Content-Type` | `application/json` nas escritas; outro tipo: `415 TIPO_CONTEUDO_INVALIDO` |
