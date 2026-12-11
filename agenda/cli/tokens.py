@@ -48,17 +48,25 @@ def _abrir(caminho: str) -> sqlite3.Connection:
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA foreign_keys = ON")
-        existe = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tokens'"
-        ).fetchone()
+        faltando = [
+            tabela
+            for tabela in ("tokens", "audit_log")
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (tabela,),
+            ).fetchone()
+            is None
+        ]
     except sqlite3.Error as exc:
         conn.close()
         raise _ErroCli(f"banco inválido: {exc}") from exc
 
-    if existe is None:
+    if faltando:
         conn.close()
         raise _ErroCli(
-            "banco sem a tabela tokens; aplique a migração 001 antes de emitir."
+            "banco sem a tabela "
+            + ", ".join(faltando)
+            + "; aplique a migração 001 antes de emitir."
         )
     return conn
 

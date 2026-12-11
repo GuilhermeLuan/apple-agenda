@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import pytest
 
 from agenda.cli.tokens import main as cli_main
+from agenda.storage import db as storage_db
 from agenda.tokens import (
     AGENTE_MAX,
     PREFIXO,
@@ -28,7 +29,7 @@ from agenda.tokens import (
 
 TOKEN_RE = re.compile(r"oaa_v1_[A-Za-z0-9_-]{43}")
 
-DDL = """
+DDL_TOKENS = """
 CREATE TABLE tokens (
     token_id      TEXT PRIMARY KEY,
     token_hash    BLOB NOT NULL UNIQUE,
@@ -44,9 +45,9 @@ CREATE TABLE tokens (
 
 
 def _novo_banco(caminho) -> sqlite3.Connection:
-    conn = sqlite3.connect(caminho)
-    conn.executescript(DDL)
-    conn.commit()
+    """Banco com a migração real: tokens + audit_log + gatilhos."""
+    conn = storage_db.connect(caminho)
+    storage_db.init_db(conn)
     return conn
 
 
@@ -60,6 +61,40 @@ def conn(tmp_path):
 def _valores_da_tabela(conn: sqlite3.Connection):
     for linha in conn.execute("SELECT * FROM tokens"):
         yield from tuple(linha)
+
+
+def _auditoria(conn: sqlite3.Connection, acao: str):
+    return conn.execute(
+        """
+        SELECT ts, categoria, token_id, agente, acao, recurso_tipo, recurso_id,
+               antes, depois, resultado
+        FROM audit_log
+        WHERE acao = ?
+        ORDER BY audit_id
+        """,
+        (acao,),
+    ).fetchall()
+
+
+def _inserir_token_minimo(conn: sqlite3.Connection, token_id: str = "id-x") -> None:
+    token, digest = gerar()
+    conn.execute(
+        """
+        INSERT INTO tokens (token_id, token_hash, prefixo, agente, escopos,
+                            criado_em, expira_em)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            token_id,
+            bytes.fromhex(digest),
+            token[:12],
+            "x",
+            '["events:pessoal:read"]',
+            "2026-01-01T00:00:00Z",
+            "2999-01-01T00:00:00Z",
+        ),
+    )
+    conn.commit()
 
 
 # --- formato e hash ---------------------------------------------------------
@@ -140,6 +175,32 @@ def test_emitir_grava_hash_e_devolve_claro_uma_vez(conn):
     assert info.token_id == emitido.token_id
     assert info.agente == "front"
     assert info.escopos == ("events:pessoal:read",)
+
+
+def test_emitir_registra_auditoria_admin_sem_segredo(conn):
+    emitido = emitir(conn, "front", ["events:pessoal:read"])
+
+    linhas = _auditoria(conn, "token.emitir")
+    assert len(linhas) == 1
+    linha = linhas[0]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", linha["ts"])
+    assert linha["categoria"] == "admin"
+    assert linha["token_id"] == emitido.token_id
+    assert linha["agente"] == "front"
+    assert linha["recurso_tipo"] == "token"
+    assert linha["recurso_id"] == emitido.token_id
+    assert linha["antes"] is None
+    assert json.loads(linha["depois"]) == {
+        "token_id": emitido.token_id,
+        "prefixo": emitido.token[:12],
+    }
+    assert linha["resultado"] == "success"
+
+    texto = json.dumps(
+        {chave: linha[chave] for chave in linha.keys()}, ensure_ascii=False
+    )
+    assert emitido.token not in texto
+    assert hash_token(emitido.token) not in texto
 
 
 def test_repr_de_tokenemitido_nao_vaza_claro(conn):
@@ -293,7 +354,7 @@ def test_verificar_recusa_escopo_corrompido(conn):
 
 def test_verificar_aceita_hash_hex_em_coluna_texto(tmp_path):
     conn = sqlite3.connect(tmp_path / "texto.db")
-    conn.executescript(DDL.replace("BLOB", "TEXT"))
+    conn.executescript(DDL_TOKENS.replace("BLOB", "TEXT"))
     token, digest = gerar()
     conn.execute(
         """
@@ -324,6 +385,61 @@ def test_revogar_e_idempotente_e_nao_inventa_token(conn):
     assert revogar(conn, emitido.token_id) is True
     assert revogar(conn, emitido.token_id) is False
     assert revogar(conn, "00000000-0000-0000-0000-000000000000") is False
+
+
+def test_revogar_registra_auditoria_antes_sem_segredo(conn):
+    emitido = emitir(conn, "back", ["events:trabalho:read"])
+    assert revogar(conn, emitido.token_id) is True
+
+    linhas = _auditoria(conn, "token.revogar")
+    assert len(linhas) == 1
+    linha = linhas[0]
+    assert linha["categoria"] == "admin"
+    assert linha["token_id"] == emitido.token_id
+    assert linha["agente"] == "back"
+    assert linha["recurso_tipo"] == "token"
+    assert linha["recurso_id"] == emitido.token_id
+    assert linha["depois"] is None
+    assert json.loads(linha["antes"]) == {
+        "token_id": emitido.token_id,
+        "prefixo": emitido.token[:12],
+    }
+    assert linha["resultado"] == "success"
+
+    texto = json.dumps(
+        {chave: linha[chave] for chave in linha.keys()}, ensure_ascii=False
+    )
+    assert emitido.token not in texto
+    assert hash_token(emitido.token) not in texto
+
+
+def test_revogar_ja_revogado_nao_duplica_auditoria(conn):
+    emitido = emitir(conn, "x", ["events:pessoal:read"])
+    assert revogar(conn, emitido.token_id) is True
+    assert revogar(conn, emitido.token_id) is False
+    assert len(_auditoria(conn, "token.revogar")) == 1
+
+
+def test_emitir_sem_audit_log_falha_fechado(tmp_path):
+    conn = sqlite3.connect(tmp_path / "sem-audit.db")
+    conn.executescript(DDL_TOKENS)
+    with pytest.raises(sqlite3.Error):
+        emitir(conn, "x", ["events:pessoal:read"])
+    assert conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
+    conn.close()
+
+
+def test_revogar_sem_audit_log_falha_fechado(tmp_path):
+    conn = sqlite3.connect(tmp_path / "sem-audit.db")
+    conn.executescript(DDL_TOKENS)
+    _inserir_token_minimo(conn)
+    with pytest.raises(sqlite3.Error):
+        revogar(conn, "id-x")
+    linha = conn.execute(
+        "SELECT revogado_em FROM tokens WHERE token_id = 'id-x'"
+    ).fetchone()
+    assert linha[0] is None
+    conn.close()
 
 
 def test_listar_nao_expoe_hash_nem_claro(conn):
@@ -357,6 +473,20 @@ def test_presets_respeitam_escrita_sem_delete():
         "events:pessoal:read",
     )
     assert preset_leitura(["lembretes"]) == ("reminders:lembretes:read",)
+
+
+def test_preset_exclusao_emite_delete_e_read(conn):
+    escopos = preset_exclusao(["pessoal"])
+    assert set(escopos) == {"events:pessoal:delete", "events:pessoal:read"}
+
+    emitido = emitir(conn, "x", escopos)
+    assert "events:pessoal:delete" in emitido.escopos
+    assert "events:pessoal:read" in emitido.escopos
+
+
+def test_escopo_cru_delete_sem_read_e_aceito(conn):
+    emitido = emitir(conn, "x", ["events:pessoal:delete"])
+    assert emitido.escopos == ("events:pessoal:delete",)
 
 
 def test_preset_recusa_nome_ou_alias_invalido():
@@ -393,10 +523,19 @@ def test_cli_emitir_listar_revogar(tmp_path, capsys):
     token = casamento.group(0)
     assert saida.count(token) == 1
 
-    conn = sqlite3.connect(caminho)
+    conn = storage_db.connect(caminho)
     info = verificar(conn, token)
     assert info is not None
     assert info.agente == "front"
+    emissao = _auditoria(conn, "token.emitir")
+    assert len(emissao) == 1
+    assert emissao[0]["token_id"] == info.token_id
+    assert emissao[0]["agente"] == "front"
+    assert emissao[0]["resultado"] == "success"
+    assert token not in json.dumps(
+        {chave: emissao[0][chave] for chave in emissao[0].keys()},
+        ensure_ascii=False,
+    )
     conn.close()
 
     codigo = cli_main(["listar", "--db", str(caminho)])
@@ -411,8 +550,17 @@ def test_cli_emitir_listar_revogar(tmp_path, capsys):
     )
     assert codigo == 0
 
-    conn = sqlite3.connect(caminho)
+    conn = storage_db.connect(caminho)
     assert verificar(conn, token) is None
+    revogacao = _auditoria(conn, "token.revogar")
+    assert len(revogacao) == 1
+    assert revogacao[0]["token_id"] == info.token_id
+    assert revogacao[0]["agente"] == "front"
+    assert revogacao[0]["resultado"] == "success"
+    assert token not in json.dumps(
+        {chave: revogacao[0][chave] for chave in revogacao[0].keys()},
+        ensure_ascii=False,
+    )
     conn.close()
 
 
