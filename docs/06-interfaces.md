@@ -19,7 +19,7 @@ depois.
 | `agenda/server.py` | Back | INI-9 |
 | `agenda/__main__.py` | Back | INI-9 |
 | `agenda/storage/db.py` | Dados | INI-3 |
-| `agenda/storage/migrations/001_init.sql` | Dados | INI-3 |
+| `agenda/storage/migrations/001_inicial.sql` | Dados | INI-3 |
 | `agenda/storage/repo.py` | Dados | INI-12 |
 | `agenda/tokens.py` | Segurança | INI-5 |
 | `agenda/cli/tokens.py` | Segurança | INI-5 |

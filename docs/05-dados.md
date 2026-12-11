@@ -230,16 +230,30 @@ Descartados de propósito, e por quê:
 ```sql
 -- auditoria não se edita. A única exceção é a transição pending -> unknown
 -- que o boot faz quando o processo caiu no meio de uma escrita (03 §6).
--- Só `resultado` pode mudar; qualquer outra coluna trava o UPDATE.
+-- Todas as colunas são conferidas com IS (NULL-safe): só `resultado` muda.
+-- Correção de 11/12: a versão anterior conferia quatro colunas e deixava
+-- passar `UPDATE ... SET resultado='unknown', http_status=201`.
 CREATE TRIGGER audit_sem_update
 BEFORE UPDATE ON audit_log
 WHEN NOT (
         OLD.resultado = 'pending'
     AND NEW.resultado = 'unknown'
-    AND NEW.audit_id = OLD.audit_id
-    AND NEW.ts       = OLD.ts
-    AND NEW.acao     = OLD.acao
-    AND NEW.categoria = OLD.categoria
+    AND NEW.audit_id        IS OLD.audit_id
+    AND NEW.ts              IS OLD.ts
+    AND NEW.categoria       IS OLD.categoria
+    AND NEW.request_id      IS OLD.request_id
+    AND NEW.token_id        IS OLD.token_id
+    AND NEW.agente          IS OLD.agente
+    AND NEW.acao            IS OLD.acao
+    AND NEW.recurso_tipo    IS OLD.recurso_tipo
+    AND NEW.recurso_id      IS OLD.recurso_id
+    AND NEW.calendar_id     IS OLD.calendar_id
+    AND NEW.http_status     IS OLD.http_status
+    AND NEW.apple_status    IS OLD.apple_status
+    AND NEW.etag            IS OLD.etag
+    AND NEW.idempotency_key IS OLD.idempotency_key
+    AND NEW.erro_codigo     IS OLD.erro_codigo
+    AND NEW.duracao_ms      IS OLD.duracao_ms
 )
 BEGIN
     SELECT RAISE(ABORT, 'audit_log e somente inclusao; so pending -> unknown');
@@ -254,11 +268,15 @@ BEGIN
 END;
 
 -- shard_cache aceita uma linha: INSERT comum não entra duas vezes.
--- A renovação é UPSERT, INSERT ... ON CONFLICT(id) DO UPDATE, que o SQLite
--- resolve antes de disparar o gatilho (verificado no 3.45.1).
+-- A renovação é UPSERT, INSERT ... ON CONFLICT(id) DO UPDATE.
+-- Correção de 11/12: no SQLite 3.45.1 o gatilho BEFORE INSERT dispara ANTES
+-- da resolução do ON CONFLICT, então `WHEN EXISTS (...)` sozinho também
+-- abortava o UPSERT de renovação do host (IntegrityError). A condição
+-- `NEW.id <> 1` mantém o UPSERT funcionando e ainda barra uma segunda linha;
+-- repetir o id 1 com INSERT comum esbarra no UNIQUE da chave primária.
 CREATE TRIGGER shard_uma_linha
 BEFORE INSERT ON shard_cache
-WHEN EXISTS (SELECT 1 FROM shard_cache)
+WHEN EXISTS (SELECT 1 FROM shard_cache) AND NEW.id <> 1
 BEGIN
     SELECT RAISE(ABORT, 'shard_cache aceita uma linha; use UPSERT');
 END;
@@ -270,7 +288,7 @@ Invariantes que o código garante e o QA testa:
 |---|---|
 | Nenhum segredo em tabela | `SELECT` em todas as colunas procurando o valor da senha de app e o token em texto; teste automatizado no CI |
 | Token só como hash | inserir token e conferir que o texto original não aparece em nenhuma coluna nem no arquivo do banco (`strings`) |
-| `audit_log` sem `UPDATE` | tentar `UPDATE` de `acao` e esperar `ABORT`; tentar `pending` → `unknown` e esperar sucesso |
+| `audit_log` sem `UPDATE` | tentar `UPDATE` de `acao` e de `http_status` juntos e esperar `ABORT`; tentar só `pending` → `unknown` e esperar sucesso |
 | `raw_ics` volta idêntico | gravar, ler e comparar `sha256` do blob com o que veio da Apple |
 | Idempotência é por token | mesma chave, tokens diferentes, duas criações distintas |
 | Cache é descartável | apagar `resources` e `calendars`, religar: o scan completo reconstrói os ids (5.7) |
