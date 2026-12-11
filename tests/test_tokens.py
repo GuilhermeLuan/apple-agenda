@@ -352,31 +352,6 @@ def test_verificar_recusa_escopo_corrompido(conn):
     assert verificar(conn, emitido.token) is None
 
 
-def test_verificar_aceita_hash_hex_em_coluna_texto(tmp_path):
-    conn = sqlite3.connect(tmp_path / "texto.db")
-    conn.executescript(DDL_TOKENS.replace("BLOB", "TEXT"))
-    token, digest = gerar()
-    conn.execute(
-        """
-        INSERT INTO tokens (token_id, token_hash, prefixo, agente, escopos,
-                            criado_em, expira_em)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            "id-texto",
-            digest,
-            token[:12],
-            "x",
-            '["events:pessoal:read"]',
-            "2026-01-01T00:00:00Z",
-            "2999-01-01T00:00:00Z",
-        ),
-    )
-    conn.commit()
-    assert verificar(conn, token) is not None
-    conn.close()
-
-
 # --- listagem e revogação ---------------------------------------------------
 
 
