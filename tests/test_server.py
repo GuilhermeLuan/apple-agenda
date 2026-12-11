@@ -31,6 +31,19 @@ from agenda.storage.db import connect, init_db
 RAIZ = Path(__file__).resolve().parents[1]
 
 
+def _tmp_dir() -> Path:
+    """Pasta temporária própria, criada uma vez por processo de teste."""
+    import tempfile
+
+    global _TMP
+    try:
+        return _TMP
+    except NameError:
+        pass
+    _TMP = Path(tempfile.mkdtemp(prefix="agenda-server-"))
+    return _TMP
+
+
 def settings_de_teste(
     db_path: Path | None = None,
     logs_dir: Path | None = None,
@@ -40,8 +53,10 @@ def settings_de_teste(
         "env": "dev",
         "host": "127.0.0.1",
         "port": 0,
-        "db_path": db_path or Path("data/agenda.db"),
-        "logs_dir": logs_dir or Path("logs"),
+        # sem default para pasta do repositório: um teste que esquecesse o
+        # argumento migraria o banco de verdade
+        "db_path": db_path or _tmp_dir() / "agenda.db",
+        "logs_dir": logs_dir or _tmp_dir() / "logs",
         "apple_username": "teste@exemplo.com",
         "apple_app_password": "senha-falsa-de-teste",
         "fuso_padrao": "America/Sao_Paulo",

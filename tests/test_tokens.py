@@ -564,3 +564,80 @@ def test_cli_avisa_quando_banco_nao_existe(tmp_path, capsys):
     codigo = cli_main(["listar", "--db", str(tmp_path / "nao-existe.db")])
     assert codigo == 1
     assert "não encontrado" in capsys.readouterr().err
+
+
+# --- atomicidade com a conexão real do serviço ---------------------------
+# `db.connect` usa isolation_level=None: cada comando commita sozinho. Sem
+# transação explícita, o token fica gravado mesmo quando a auditoria falha.
+# Estes testes usam `db.connect` de propósito; `sqlite3.connect` esconderia o
+# defeito porque abre transação implícita.
+
+
+def _banco_sem_auditoria(tmp_path):
+    conn = storage_db.connect(tmp_path / "sem-audit.db")
+    conn.execute(
+        """
+        CREATE TABLE tokens (
+            token_id      TEXT PRIMARY KEY,
+            token_hash    BLOB NOT NULL UNIQUE,
+            prefixo       TEXT NOT NULL,
+            agente        TEXT NOT NULL,
+            escopos       TEXT NOT NULL,
+            criado_em     TEXT NOT NULL,
+            expira_em     TEXT NOT NULL,
+            revogado_em   TEXT,
+            ultimo_uso_em TEXT
+        ) STRICT
+        """
+    )
+    return conn
+
+
+def test_emitir_falha_fechada_sem_audit_log(tmp_path):
+    conn = _banco_sem_auditoria(tmp_path)
+    with pytest.raises(sqlite3.OperationalError):
+        emitir(conn, "front", ("events:pessoal:read",))
+    assert conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
+
+
+def test_revogar_falha_fechada_sem_audit_log(tmp_path):
+    conn = _banco_sem_auditoria(tmp_path)
+    token_id = "978c2851-5bd9-48f0-b91f-a9e25531d118"
+    conn.execute(
+        """
+        INSERT INTO tokens (token_id, token_hash, prefixo, agente, escopos,
+                            criado_em, expira_em)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            token_id,
+            b"\x00" * 32,
+            "oaa_v1_abcde",
+            "front",
+            '["events:pessoal:read"]',
+            "2026-01-01T00:00:00Z",
+            "2026-12-01T00:00:00Z",
+        ),
+    )
+    with pytest.raises(sqlite3.OperationalError):
+        revogar(conn, token_id)
+    linha = conn.execute(
+        "SELECT revogado_em FROM tokens WHERE token_id = ?", (token_id,)
+    ).fetchone()
+    assert linha[0] is None
+
+
+def test_emitir_com_banco_real_grava_token_e_auditoria(tmp_path):
+    conn = storage_db.connect(tmp_path / "ok.db")
+    storage_db.init_db(conn)
+    emitido = emitir(conn, "front", ("events:pessoal:read",))
+    assert conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 1
+    acoes = [
+        r[0] for r in conn.execute("SELECT acao FROM audit_log ORDER BY audit_id")
+    ]
+    assert acoes == ["token.emitir"]
+    assert revogar(conn, emitido.token_id) is True
+    acoes = [
+        r[0] for r in conn.execute("SELECT acao FROM audit_log ORDER BY audit_id")
+    ]
+    assert acoes == ["token.emitir", "token.revogar"]

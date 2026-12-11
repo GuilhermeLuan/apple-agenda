@@ -19,6 +19,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from agenda.storage.repo import transacao
+
 PREFIXO = "oaa_v1_"
 AGENTE_MAX = 64
 DIAS_PADRAO = 90
@@ -289,7 +291,10 @@ def emitir(
     criado_txt = _formatar_ts(criado)
     expira_txt = _formatar_ts(expira)
 
-    try:
+    # Transação explícita: com `db.connect` (isolation_level=None) cada comando
+    # commita sozinho, então sem o `BEGIN IMMEDIATE` o token ficaria gravado sem
+    # a linha de auditoria quando o INSERT em audit_log falhasse.
+    with transacao(conn):
         conn.execute(
             """
             INSERT INTO tokens (
@@ -314,11 +319,6 @@ def emitir(
             agente=nome,
             prefixo=claro[:12],
         )
-        conn.commit()
-    except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
 
     return TokenEmitido(
         token_id=token_id,
@@ -449,7 +449,7 @@ def revogar(conn: sqlite3.Connection, token_id: str) -> bool:
         return False
     agente, prefixo = linha
 
-    try:
+    with transacao(conn):
         cursor = conn.execute(
             """
             UPDATE tokens
@@ -459,8 +459,6 @@ def revogar(conn: sqlite3.Connection, token_id: str) -> bool:
             (_formatar_ts(_agora()), identificador),
         )
         if cursor.rowcount != 1:
-            if conn.in_transaction:
-                conn.rollback()
             return False
         _registrar_auditoria_admin(
             conn,
@@ -470,9 +468,4 @@ def revogar(conn: sqlite3.Connection, token_id: str) -> bool:
             prefixo=str(prefixo),
             antes=True,
         )
-        conn.commit()
-    except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
     return True

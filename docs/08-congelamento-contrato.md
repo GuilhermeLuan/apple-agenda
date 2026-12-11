@@ -2,7 +2,7 @@
 
 **Base:** `04` no main `2e93a27`, mais as edições da INI-43. Só documentos foram alterados; nenhum código foi tocado. `pytest -q` segue verde.
 
-**Veredito: congelado com ressalva.** As oito ressalvas estão fechadas no contrato. Restam duas pendências de código, sem mudança de contrato: o escopo de `health` em `agenda/server.py` e o catálogo de `agenda/errors.py`. Nenhuma exige decisão do usuário.
+**Veredito: congelado.** As oito ressalvas estão fechadas no contrato e as duas pendências de código foram resolvidas: `agenda/errors.py` fecha em 36 códigos e `/v1/health` é público, sem token.
 
 ## 1. As oito ressalvas
 
@@ -64,8 +64,8 @@
 
 | Dono | Item | Correção |
 |---|---|---|
-| Back | `agenda/server.py:265` | health com `scopes=("read",)`; usar `scopes=()` ou registrar em `ROTAS_SEM_ESCOPO`, porque a rota aceita qualquer token válido. |
-| Back | `agenda/errors.py` | catálogo ainda tem 28 códigos e `CONFLITO_VERSAO`; incluir `EDICAO_BLOQUEADA`, `PRECONDICAO_FALHOU`, `PRECONDICAO_NECESSARIA`, `TIPO_CONTEUDO_INVALIDO`, `SERVICO_SOBRECARGA`, `CABECALHOS_EXCEDIDOS`, remover o alias `ETAG_DESATUALIZADO`, trocar o default de `Conflict` (linha 180) e ajustar mensagens. |
+| Back | `agenda/server.py:278` | **resolvido**: health com `scopes=()` e **público, sem token**. O healthcheck do container não tem como carregar token, então a rota fica fora da autenticação por allowlist explícita (`ROTAS_SEM_ESCOPO`), e não "aceitando qualquer token". |
+| Back | `agenda/errors.py` | **resolvido**: 36 códigos, conferidos por script contra o §5; `CONFLITO_VERSAO` removido, `ETAG_DESATUALIZADO` aponta para `PRECONDICAO_FALHOU` (412) e `Conflict` virou 412. |
 | QA | testes de contrato | Cobrir 428/412/409/415/431/503, DELETE com `confirm_uid`, órfão de idempotência e cursor de audit. |
 
 **Leitura liberada:** INI-13/INI-17/INI-18 podem começar assim que o health for corrigido. **Escrita v1.1** só depois de `errors.py` e da implementação de 412/428/Apple. Nenhuma ressalva depende do usuário.
