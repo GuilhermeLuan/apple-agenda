@@ -7,7 +7,7 @@ Base: `01-spec.md` e `03-arquitetura.md`. Contrato fechado para implementação.
 | Item | Regra |
 |---|---|
 | Base URL | `http://127.0.0.1:8787` |
-| Versão | Prefixo `/v1`; header `X-API-Version: 1` |
+| Versão | Prefixo `/v1`; a versão é o caminho, sem header. |
 | Auth | `Authorization: Bearer <token>` em todas as rotas |
 | Corpo | JSON UTF-8, `Content-Type: application/json`; máximo 64 KB; outro tipo, 415 |
 | Datas | ISO 8601 com offset ou `Z`; dia inteiro em `YYYY-MM-DD`; ano 1970-2100; duração máxima de 366 dias |
@@ -15,7 +15,7 @@ Base: `01-spec.md` e `03-arquitetura.md`. Contrato fechado para implementação.
 | IDs | Opacos e estáveis (`cal_`, `evt_`, `rem_`); não parsear fora do servidor |
 | `revision` | ETag da Apple **verbatim**, incluindo as aspas; enviar em `If-Match` |
 | Escrita | `Idempotency-Key` de 8 a 128 caracteres nos POST de criação |
-| Rastreio | `X-Request-Id` opcional do cliente; servidor gera e devolve `request_id` |
+| Rastreio | `X-Request-Id` do cliente é ignorado; o servidor sempre gera `request_id` e devolve no envelope e no header `X-Request-Id` |
 | Sucesso | `{"ok": true, "data": ..., "meta": ..., "request_id": "..."}`; `meta` é omitido quando vazio |
 | Erro | `{"ok": false, "error": {"code", "message", "details"}, "request_id": "..."}` |
 
@@ -34,6 +34,29 @@ Envelope de erro:
 ```
 
 Resposta: `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `X-Request-Id`. Sem CORS.
+
+`X-API-Version` não existe na v1: só há uma versão, o prefixo `/v1` já a identifica, e um header não validado seria promessa falsa.
+
+### 1.1 `details`
+
+`details` é um objeto JSON plano e opcional. Só aparece nos códigos abaixo; nos demais, é omitido, nunca enviado como `{}`. As chaves são fixas na v1 e não ecoam valor cru, corpo da Apple, token ou stack.
+
+| Código | Chaves estáveis |
+|---|---|
+| `PARAMETROS_OBRIGATORIOS` | `campos`: lista de nomes ausentes |
+| `JANELA_EXCEDIDA` | `from`, `to` (ISO 8601) e `dias` (inteiro) |
+| `CONFIRMACAO_OBRIGATORIA` | `campo` (`confirm_uid`) e `motivo` (`ausente`/`diferente`) |
+| `VALIDACAO_FALHOU` | `campos`: lista de `{"campo": "...", "motivo": "..."}`; motivo curto, sem ecoar valor |
+| `EVENTO_NAO_ENCONTRADO` | `id`: id pedido |
+| `LEMBRETE_NAO_ENCONTRADO` | `id`: id pedido |
+| `CALENDARIO_NAO_ENCONTRADO` | `id`: id pedido |
+| `EDICAO_BLOQUEADA` | `motivo`: `convidados`, `propriedade` ou `serie` |
+| `RRULE_NAO_SUPORTADA` | `items`: lista de `{"event_id": id ou null, "rule": "..."}` |
+| `RECORRENCIA_NAO_SUPORTADA` | `forma`: `RDATE` ou `THISANDFUTURE` |
+| `PRECONDICAO_FALHOU` | `motivo`: `etag` ou `uid` |
+| `CONFIRMACAO_PENDENTE` | `id` e `uid`: string ou null; um deles pode ser null |
+
+Nos códigos da tabela, `details` vem sempre, com as chaves indicadas; `CONFIRMACAO_PENDENTE` usa `null` quando não conhece o valor.
 
 ## 2. Escopos
 
@@ -242,7 +265,7 @@ GET /v1/events/evt_9a02f1c7d8e34b605a1c2d3e?tz=America/Sao_Paulo HTTP/1.1
 Authorization: Bearer <token>
 ```
 
-Resposta `200` (objeto completo como em 4.3; exemplo reduzido):
+Resposta `200` (exemplo reduzido; a resposta real traz o objeto completo de 4.3):
 
 ```json
 {
@@ -330,7 +353,7 @@ Erros principais:
 - `409 IDEMPOTENCIA_CONFLITANTE`/`409 IDEMPOTENCIA_EM_VOO` (ver 4.12).
 - `412 PRECONDICAO_FALHOU` se o UID gerado colidir; o servidor não sobrescreve.
 - `422 FUSO_INVALIDO`, `422 RRULE_NAO_SUPORTADA`, `422 RECORRENCIA_NAO_SUPORTADA`.
-- `503 APPLE_INDISPONIVEL` só quando nada foi escrito; `503 CONFIRMACAO_PENDENTE` quando o PUT pode ter sido aplicado, com `details.id` se conhecido.
+- `503 APPLE_INDISPONIVEL` só quando nada foi escrito; `503 CONFIRMACAO_PENDENTE` quando o PUT pode ter sido aplicado, com `details.id` e `details.uid` (null se desconhecido).
 
 ### 4.6 GET /v1/reminders
 
@@ -612,6 +635,8 @@ Erros principais: `400 CONFIRMACAO_OBRIGATORIA`, `404 EVENTO_NAO_ENCONTRADO`, `4
 | Antes do envio | DNS/TLS/conexão antes do PUT | `503 APPLE_INDISPONIVEL` | apaga a linha; chave livre |
 | Órfão | `status NULL`, >5 min no boot | `503 CONFIRMACAO_PENDENTE` | `status=503` + resposta; audit `unknown` |
 
+`CONFIRMACAO_PENDENTE` é terminal para a chave: repetir com ela devolve o mesmo 503. O agente consulta `details.id`/`details.uid`; se o evento existir com esse id/uid, encerra; se a ausência for confirmada, repete com chave nova. Sem confirmação, não repete.
+
 ### 4.13 Apple: o que vira 503
 
 `APPLE_INDISPONIVEL` só é usado quando é certo que nada foi escrito. `CONFIRMACAO_PENDENTE` é usado quando o PUT/DELETE pode ter sido aplicado; devolve `uid` e `id` quando conhecido e manda consultar antes de repetir.
@@ -662,7 +687,7 @@ São **32 códigos de negócio + 4 de transporte = 36**. `CONFLITO_VERSAO` foi r
 | `APPLE_INDISPONIVEL` | 503 | O calendário da Apple está indisponível; nada foi alterado. | GET/REPORT, ou falha antes do PUT |
 | `CREDENCIAL_APPLE_INVALIDA` | 503 | A credencial da Apple foi recusada. O operador precisa atualizar a senha de app. | 401/403 da Apple |
 | `BANCO_INDISPONIVEL` | 503 | O banco local está indisponível. Tente de novo. | SQLite travado/fechado |
-| `CONFIRMACAO_PENDENTE` | 503 | A escrita pode ter sido aplicada. Consulte o id antes de repetir. | PUT/DELETE timeout/5xx, ou leitura de volta falhou |
+| `CONFIRMACAO_PENDENTE` | 503 | A escrita pode ter sido aplicada. Consulte o id ou o uid antes de repetir. | PUT/DELETE timeout/5xx, ou leitura de volta falhou |
 | `SERVICO_SOBRECARGA` | 503 | Serviço sobrecarregado; tente em alguns segundos. | Fila da Apple cheia/circuito aberto |
 
 Transporte, antes do handler:

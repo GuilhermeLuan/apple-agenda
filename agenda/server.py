@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import signal
 import sqlite3
 import threading
@@ -40,7 +39,6 @@ log.addHandler(logging.NullHandler())
 MAX_CORPO = 64 * 1024
 MAX_DESCARTE = 128 * 1024
 ESPERA_ENCERRAMENTO = 10.0
-_RID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _HOST_LOCAL = {"127.0.0.1", "localhost"}
 
 
@@ -232,9 +230,7 @@ class AgendaHandler(BaseHTTPRequestHandler):
             restante -= len(pedaco)
 
     def _request_id(self) -> str:
-        recebido = self.headers.get("X-Request-Id")
-        if recebido and _RID.match(recebido.strip()):
-            return recebido.strip()
+        # O cliente não escolhe a chave de correlação do nosso log.
         return envelope.new_request_id()
 
     def _enviar_json(self, status: int, payload: dict, request_id: str) -> None:

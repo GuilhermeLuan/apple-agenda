@@ -127,13 +127,14 @@ class HealthTeste(ServidorTestCase):
         self.assertNotIn("access-control-allow-origin", cabecalhos)
         self.assertNotRegex(cabecalhos.get("server", ""), r"\d")
 
-    def test_x_request_id_do_cliente_e_preservado(self) -> None:
+    def test_x_request_id_do_cliente_e_ignorado(self) -> None:
         status, corpo, cabecalhos = self.pedir(
             "GET", "/v1/health", cabecalhos={"X-Request-Id": "req_CLIENTE123"}
         )
         self.assertEqual(status, 200)
-        self.assertEqual(corpo["request_id"], "req_CLIENTE123")
-        self.assertEqual(cabecalhos["x-request-id"], "req_CLIENTE123")
+        self.assertNotEqual(corpo["request_id"], "req_CLIENTE123")
+        self.assertTrue(corpo["request_id"].startswith("req_"))
+        self.assertEqual(cabecalhos["x-request-id"], corpo["request_id"])
 
 
 class HealthSemBancoTeste(ServidorTestCase):
