@@ -55,6 +55,7 @@ class EventoICS:
     exdates: tuple[date | datetime, ...] = ()
     recurrence_id: date | datetime | None = None
     status: str | None = None
+    sequence: int = 0
     etag: str | None = None
     raw: bytes = b""
 
@@ -210,6 +211,19 @@ def _extrair(ve: Event, cal: Calendar, fuso) -> EventoICS:
     if ve.get("STATUS") is not None:
         status = str(ve.get("STATUS")).strip().upper() or None
 
+    sequence = 0
+    if ve.get("SEQUENCE") is not None:
+        try:
+            sequence = int(ve.get("SEQUENCE"))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(
+                VALIDACAO_FALHOU, message="SEQUENCE inválida no iCalendar."
+            ) from exc
+        if sequence < 0:
+            raise ValidationError(
+                VALIDACAO_FALHOU, message="SEQUENCE inválida no iCalendar."
+            )
+
     return EventoICS(
         uid=uid,
         inicio_utc=inicio,
@@ -223,6 +237,7 @@ def _extrair(ve: Event, cal: Calendar, fuso) -> EventoICS:
         exdates=tuple(exdates),
         recurrence_id=recurrence_id,
         status=status,
+        sequence=sequence,
     )
 
 
@@ -274,6 +289,10 @@ def _aplicar(ve: Event, atual: EventoICS | None, novo: EventoICS, fuso) -> None:
         if valor is not None:
             ve.add(nome, valor)
 
+    sequencia = _sequencia_final(atual, novo)
+    if atual is None or sequencia != atual.sequence:
+        definir("SEQUENCE", sequencia)
+
     if mudou("uid"):
         definir("UID", novo.uid)
     if mudou("titulo"):
@@ -284,12 +303,21 @@ def _aplicar(ve: Event, atual: EventoICS | None, novo: EventoICS, fuso) -> None:
         definir("DESCRIPTION", novo.nota or None)
     if mudou("status"):
         definir("STATUS", novo.status.upper() if novo.status else None)
-    if mudou("inicio_utc") or mudou("dia_inteiro") or mudou("flutuante"):
+    inicio_mudou = mudou("inicio_utc") or mudou("dia_inteiro") or mudou("flutuante")
+    fim_mudou = mudou("fim_utc") or mudou("dia_inteiro") or mudou("flutuante")
+    if inicio_mudou:
         definir("DTSTART", _valor_data(novo.inicio_utc, novo, fuso))
-    if mudou("fim_utc") or mudou("dia_inteiro") or mudou("flutuante"):
-        fim = _valor_data(novo.fim_utc, novo, fuso)
-        if novo.dia_inteiro or novo.fim_utc != novo.inicio_utc or "DTEND" in ve:
-            definir("DTEND", fim)
+    tem_duracao = ve.get("DURATION") is not None and ve.get("DTEND") is None
+    if fim_mudou or (inicio_mudou and tem_duracao):
+        if _manter_duracao(ve, novo):
+            # RFC 5545: DTEND e DURATION nunca no mesmo VEVENT.
+            definir("DURATION", _duracao(novo))
+            ve.pop("DTEND", None)
+        else:
+            fim = _valor_data(novo.fim_utc, novo, fuso)
+            if novo.dia_inteiro or novo.fim_utc != novo.inicio_utc or "DTEND" in ve:
+                definir("DTEND", fim)
+            ve.pop("DURATION", None)
     if mudou("rrule"):
         definir("RRULE", vRecur.from_ical(novo.rrule) if novo.rrule else None)
     if mudou("exdates"):
@@ -301,6 +329,57 @@ def _aplicar(ve: Event, atual: EventoICS | None, novo: EventoICS, fuso) -> None:
             "RECURRENCE-ID",
             None if novo.recurrence_id is None else _valor_data(novo.recurrence_id, novo, fuso),
         )
+
+
+_CAMPOS_DE_CONTEUDO = (
+    "titulo",
+    "local",
+    "nota",
+    "inicio_utc",
+    "fim_utc",
+    "dia_inteiro",
+    "flutuante",
+    "rrule",
+    "exdates",
+    "recurrence_id",
+    "status",
+)
+
+
+def _mudou_conteudo(atual: EventoICS, novo: EventoICS) -> bool:
+    return any(
+        getattr(atual, campo) != getattr(novo, campo) for campo in _CAMPOS_DE_CONTEUDO
+    )
+
+
+def _sequencia_final(atual: EventoICS | None, novo: EventoICS) -> int:
+    """Sobe `SEQUENCE` só com mudança de conteúdo (S09); criação começa em 0."""
+    if atual is None:
+        return max(novo.sequence, 0)
+    if _mudou_conteudo(atual, novo):
+        return max(novo.sequence, atual.sequence + 1)
+    return novo.sequence
+
+
+def _duracao(evento: EventoICS) -> timedelta | None:
+    """Diferença positiva entre fim e início, ou None quando não dá para usar."""
+    if evento.dia_inteiro:
+        return None
+    if not isinstance(evento.inicio_utc, datetime) or not isinstance(
+        evento.fim_utc, datetime
+    ):
+        return None
+    delta = evento.fim_utc - evento.inicio_utc
+    return delta if delta > timedelta(0) else None
+
+
+def _manter_duracao(ve: Event, novo: EventoICS) -> bool:
+    """Mantém a forma do original: quem veio com DURATION continua com DURATION."""
+    return (
+        ve.get("DURATION") is not None
+        and ve.get("DTEND") is None
+        and _duracao(novo) is not None
+    )
 
 
 def _valor_data(valor: date | datetime, evento: EventoICS, fuso, exdate: bool = False):

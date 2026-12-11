@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -512,3 +512,125 @@ def test_parse_evento_recusa_recurso_com_varios_vevents():
         parse_evento(_fixture("serie_semanal_com_ocorrencia_cancelada.ics"))
     assert erro.value.status == 400
     assert "parse_eventos" in erro.value.message
+
+
+# --- INI-10: fix de escrita (DURATION x DTEND e SEQUENCE) -----------------
+COM_DURACAO = _ics(
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//teste//duracao//PT-BR",
+    "BEGIN:VEVENT",
+    "UID:evt-duration-1",
+    "DTSTAMP:20261201T120000Z",
+    "DTSTART:20261211T140000Z",
+    "DURATION:PT1H",
+    "SUMMARY:Evento com duracao",
+    "END:VEVENT",
+    "END:VCALENDAR",
+)
+
+
+def test_duracao_e_mantida_ao_mudar_o_inicio_sem_dtend():
+    evento = parse_evento(COM_DURACAO)
+    assert evento.fim_utc - evento.inicio_utc == timedelta(hours=1)
+
+    movido = replace(
+        evento,
+        inicio_utc=evento.inicio_utc + timedelta(hours=2),
+        fim_utc=evento.fim_utc + timedelta(hours=2),
+    )
+    saida = gerar_evento(movido)
+
+    assert b"DTEND" not in saida
+    assert b"DURATION:PT1H" in saida
+    devolta = parse_evento(saida)
+    assert devolta.inicio_utc == movido.inicio_utc
+    assert devolta.fim_utc - devolta.inicio_utc == timedelta(hours=1)
+
+
+def test_duracao_e_recalculada_quando_o_fim_muda():
+    evento = parse_evento(COM_DURACAO)
+    esticado = replace(evento, fim_utc=evento.fim_utc + timedelta(hours=2))
+    saida = gerar_evento(esticado)
+
+    assert b"DTEND" not in saida
+    assert b"DURATION:PT3H" in saida
+    assert parse_evento(saida).fim_utc - esticado.inicio_utc == timedelta(hours=3)
+
+
+def test_quem_veio_com_dtend_continua_com_dtend_e_sem_duration():
+    evento = parse_evento(SIMPLES)
+    saida = gerar_evento(replace(evento, inicio_utc=evento.inicio_utc + timedelta(hours=1),
+                                 fim_utc=evento.fim_utc + timedelta(hours=1)))
+    assert b"DTEND" in saida
+    assert b"DURATION" not in saida
+
+
+COM_SEQUENCE = _ics(
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//teste//sequence//PT-BR",
+    "BEGIN:VEVENT",
+    "UID:evt-sequence-1",
+    "DTSTAMP:20261201T120000Z",
+    "DTSTART:20261211T140000Z",
+    "DTEND:20261211T150000Z",
+    "SEQUENCE:1",
+    "SUMMARY:Original",
+    "END:VEVENT",
+    "END:VCALENDAR",
+)
+
+
+def test_sequence_sobe_com_mudanca_de_conteudo():
+    evento = parse_evento(COM_SEQUENCE)
+    assert evento.sequence == 1
+
+    saida = gerar_evento(replace(evento, titulo="Titulo novo"))
+    assert b"SEQUENCE:2" in saida
+    assert parse_evento(saida).sequence == 2
+
+
+def test_sequence_nao_sobe_sem_mudanca_de_conteudo():
+    evento = parse_evento(COM_SEQUENCE)
+    sem_mudanca = gerar_evento(evento)
+    assert b"SEQUENCE:1" in sem_mudanca
+    assert parse_evento(sem_mudanca).sequence == 1
+
+    # etag/raw nao sao conteudo do evento: nao disparam SEQUENCE novo.
+    so_metadado = gerar_evento(replace(evento, etag='"abc"', raw=b""))
+    assert parse_evento(so_metadado).sequence == 1
+
+
+def test_evento_novo_nasce_com_sequence_zero():
+    novo = EventoICS(
+        uid="evt-novo-seq-0",
+        inicio_utc=datetime(2027, 2, 1, 12, tzinfo=UTC),
+        fim_utc=datetime(2027, 2, 1, 13, tzinfo=UTC),
+        titulo="Novo",
+    )
+    saida = gerar_evento(novo)
+    assert b"SEQUENCE:0" in saida
+    assert parse_evento(saida).sequence == 0
+
+
+def test_texto_com_carga_fica_texto_e_nao_cria_componente():
+    titulo = "Reuniao\r\nATTENDEE:mailto:atacante@example.com; , \\ BEGIN:VEVENT"
+    nota = "linha 1\r\nBEGIN:VEVENT\r\nUID:injetado\r\n; , \\"
+    novo = EventoICS(
+        uid="evt-injecao-1",
+        inicio_utc=datetime(2027, 3, 1, 12, tzinfo=UTC),
+        fim_utc=datetime(2027, 3, 1, 13, tzinfo=UTC),
+        titulo=titulo,
+        nota=nota,
+    )
+
+    saida = gerar_evento(novo)
+    componentes = list(Calendar.from_ical(saida).walk("VEVENT"))
+    assert len(componentes) == 1
+    assert "ATTENDEE" not in componentes[0]
+    assert str(componentes[0]["UID"]) == "evt-injecao-1"
+
+    devolta = parse_evento(saida)
+    assert devolta.titulo == titulo.replace("\r\n", "\n")
+    assert devolta.nota == nota.replace("\r\n", "\n")
