@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import signal
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -31,6 +32,7 @@ from agenda.errors import (
 )
 from agenda.handlers.health import health
 from agenda.router import RequestContext, Router
+from agenda.storage.db import SchemaError, connect, init_db
 
 log = logging.getLogger("agenda.server")
 log.addHandler(logging.NullHandler())
@@ -236,7 +238,14 @@ class AgendaHandler(BaseHTTPRequestHandler):
         return envelope.new_request_id()
 
     def _enviar_json(self, status: int, payload: dict, request_id: str) -> None:
-        corpo = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        try:
+            corpo = _serializar(payload)
+        except (TypeError, ValueError):
+            # Payload com datetime/Path não pode derrubar a conexão sem envelope.
+            log.exception("falha ao serializar a resposta request_id=%s", request_id)
+            status = 500
+            payload = envelope.fail(ERRO_INTERNO, mensagem(ERRO_INTERNO), request_id)
+            corpo = _serializar(payload)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -252,6 +261,10 @@ class AgendaHandler(BaseHTTPRequestHandler):
             self.wfile.write(corpo)
 
 
+def _serializar(payload: dict) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def _rota_inexistente() -> AppError:
     return NotFound(ROTA_NAO_ENCONTRADA)
 
@@ -262,7 +275,8 @@ def _tem_parent(caminho: str) -> bool:
 
 def build_router(settings: Settings) -> Router:
     router = Router()
-    router.add("GET", "/v1/health", health, scopes=("read",))
+    # Aberto de propósito: o healthcheck do container não tem token (decisão do Líder).
+    router.add("GET", "/v1/health", health, scopes=())
     return router
 
 
@@ -276,18 +290,21 @@ def configurar_log(settings: Settings) -> None:
 
     settings.logs_dir.mkdir(parents=True, exist_ok=True)
     destino = settings.logs_dir / "app.log"
+    formato = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
     manipulador = RotatingFileHandler(
         destino,
-        maxBytes=1_000_000,
+        maxBytes=10_000_000,  # 10 MB x 5, como docs/03-arquitetura.md §6
         backupCount=5,
         encoding="utf-8",
     )
-    manipulador.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-    )
+    manipulador.setFormatter(formato)
+    # stdout/stderr: `docker compose logs` precisa mostrar o mesmo log.
+    console = logging.StreamHandler()
+    console.setFormatter(formato)
     raiz = logging.getLogger("agenda")
     raiz.handlers.clear()
     raiz.addHandler(manipulador)
+    raiz.addHandler(console)
     raiz.setLevel(settings.log_level.upper())
     raiz.propagate = False
 
@@ -304,6 +321,16 @@ def _instalar_sinais(servidor: AgendaHTTPServer) -> None:
             pass
 
 
+def _preparar_banco(settings: Settings) -> None:
+    """Abre (ou cria), migra e fecha o SQLite antes de aceitar requisição."""
+    conexao = connect(settings.db_path)
+    try:
+        versao = init_db(conexao)
+    finally:
+        conexao.close()
+    log.info("banco pronto na versao %s", versao)
+
+
 def main() -> int:
     try:
         settings = load_settings()
@@ -312,6 +339,12 @@ def main() -> int:
         return 2
 
     configurar_log(settings)
+    try:
+        _preparar_banco(settings)
+    except (SchemaError, sqlite3.Error) as exc:
+        log.error("banco recusado no boot: %s", exc)
+        return 2
+
     try:
         servidor = create_server(settings, build_router(settings))
     except OSError as exc:

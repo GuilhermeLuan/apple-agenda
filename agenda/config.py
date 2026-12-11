@@ -105,7 +105,13 @@ def _resolver_arquivo(env_file: Path | None) -> Path | None:
         if not caminho.is_file():
             raise ConfigError(f"Arquivo de ambiente não encontrado: {caminho}")
         return caminho
-    padrao = Path(os.environ.get("AGENDA_ENV_FILE", ".env"))
+    indicado = os.environ.get("AGENDA_ENV_FILE")
+    if indicado:
+        caminho = Path(indicado)
+        if not caminho.is_file():
+            raise ConfigError(f"AGENDA_ENV_FILE aponta para arquivo inexistente: {caminho}")
+        return caminho
+    padrao = Path(".env")
     return padrao if padrao.is_file() else None
 
 
