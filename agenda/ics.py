@@ -59,26 +59,51 @@ class EventoICS:
     raw: bytes = b""
 
 
-def parse_evento(raw: bytes, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> EventoICS:
-    """Lê o primeiro VEVENT de um .ics e devolve tudo normalizado em UTC.
+def parse_eventos(
+    raw: bytes,
+    *,
+    fuso: str | tzinfo | None = FUSO_PADRAO,
+) -> list[EventoICS]:
+    """Todos os VEVENT do recurso: mestre + overrides. Nunca descarta componente.
 
+    Um recurso CalDAV pode ter vários VEVENT; a ordem é a do arquivo.
     `fuso` interpreta DTSTART flutuante (sem TZID e sem Z).
     """
+    bruto, cal = _carregar(raw)
+    componentes = list(cal.walk("VEVENT"))
+    if not componentes:
+        raise ValidationError(VALIDACAO_FALHOU, message="iCalendar sem VEVENT.")
+    return [
+        replace(_extrair(ve, cal, fuso), raw=bruto, etag=None)
+        for ve in componentes
+    ]
+
+
+def parse_evento(raw: bytes, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> EventoICS:
+    """Atalho para recurso de um VEVENT só; com mais de um exige `parse_eventos`."""
+    eventos = parse_eventos(raw, fuso=fuso)
+    if len(eventos) > 1:
+        raise ValidationError(
+            VALIDACAO_FALHOU,
+            message=(
+                f"Este recurso tem {len(eventos)} VEVENTs (mestre e overrides); "
+                "use parse_eventos para não perder componente."
+            ),
+        )
+    return eventos[0]
+
+
+def _carregar(raw: bytes) -> tuple[bytes, Calendar]:
     if not isinstance(raw, (bytes, bytearray)) or not bytes(raw).strip():
         raise ValidationError(VALIDACAO_FALHOU, message="Conteúdo iCalendar vazio.")
     bruto = bytes(raw)
     try:
-        cal = Calendar.from_ical(bruto)
+        return bruto, Calendar.from_ical(bruto)
     except Exception as exc:
         raise ValidationError(
             REQUISICAO_INVALIDA,
             message="Conteúdo iCalendar inválido.",
         ) from exc
-    ve = _primeiro_vevent(cal)
-    if ve is None:
-        raise ValidationError(VALIDACAO_FALHOU, message="iCalendar sem VEVENT.")
-    evento = _extrair(ve, cal, fuso)
-    return replace(evento, raw=bruto, etag=None)
 
 
 def gerar_evento(
@@ -95,12 +120,12 @@ def gerar_evento(
                 REQUISICAO_INVALIDA,
                 message="Conteúdo iCalendar inválido.",
             ) from exc
-        ve = _primeiro_vevent(cal)
-        if ve is None:
+        if not list(cal.walk("VEVENT")):
             ve = Event()
             cal.add_component(ve)
             atual = None
         else:
+            ve = _vevent_do_evento(cal, evento, fuso)
             atual = _extrair(ve, cal, fuso)
         _aplicar(ve, atual, evento, fuso)
         return cal.to_ical()
@@ -117,10 +142,22 @@ def gerar_evento(
 
 
 # --- leitura -------------------------------------------------------------
-def _primeiro_vevent(cal: Calendar) -> Event | None:
-    for componente in cal.walk("VEVENT"):
-        return componente
-    return None
+def _vevent_do_evento(cal: Calendar, evento: EventoICS, fuso) -> Event:
+    """Acha o VEVENT correspondente (UID + RECURRENCE-ID) num recurso com vários."""
+    candidatos = list(cal.walk("VEVENT"))
+    if len(candidatos) == 1:
+        return candidatos[0]
+    for ve in candidatos:
+        try:
+            atual = _extrair(ve, cal, fuso)
+        except AppError:
+            continue
+        if atual.uid == evento.uid and atual.recurrence_id == evento.recurrence_id:
+            return ve
+    raise ValidationError(
+        VALIDACAO_FALHOU,
+        message="VEVENT correspondente ao evento não encontrado no recurso.",
+    )
 
 
 def _extrair(ve: Event, cal: Calendar, fuso) -> EventoICS:

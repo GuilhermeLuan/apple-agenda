@@ -11,7 +11,13 @@ import pytest
 from icalendar import Calendar, Event, vRecur
 
 from agenda.errors import RECORRENCIA_NAO_SUPORTADA, VALIDACAO_FALHOU, ValidationError
-from agenda.ics import EventoICS, RecorrenciaNaoSuportada, gerar_evento, parse_evento
+from agenda.ics import (
+    EventoICS,
+    RecorrenciaNaoSuportada,
+    gerar_evento,
+    parse_evento,
+    parse_eventos,
+)
 from agenda.timezones import FusoInvalido, para_fuso, para_utc, resolver_fuso
 
 UTC = timezone.utc
@@ -393,20 +399,6 @@ def _fixture(nome: str) -> bytes:
     return (FIXTURES / nome).read_bytes()
 
 
-def _vevent_isolado(bruto: bytes, indice: int = 0) -> bytes:
-    """Calendário só com um VEVENT da fixture (para ler a ocorrência do override)."""
-    cal = Calendar.from_ical(bruto)
-    eventos = list(cal.walk("VEVENT"))
-    novo = Calendar()
-    novo.add("PRODID", "-//teste//isolado//PT-BR")
-    novo.add("VERSION", "2.0")
-    for componente in cal.subcomponents:
-        if componente.name == "VTIMEZONE":
-            novo.add_component(componente)
-    novo.add_component(eventos[indice])
-    return novo.to_ical()
-
-
 def test_fixture_tzid_sao_paulo_vira_utc():
     evento = parse_evento(_fixture("simples_com_tzid_sao_paulo.ics"))
     assert evento.uid == "qa-fixture-simples-tzid-0001"
@@ -414,6 +406,8 @@ def test_fixture_tzid_sao_paulo_vira_utc():
     assert evento.fim_utc == datetime(2026, 3, 10, 13, tzinfo=UTC)
     assert evento.titulo == "Reunião de teste"
     assert evento.local == "Sala de teste"
+    assert isinstance(evento.inicio_utc, datetime)
+    assert evento.inicio_utc.tzinfo is not None
 
 
 def test_fixture_dia_inteiro_volta_como_date_sem_hora():
@@ -421,7 +415,10 @@ def test_fixture_dia_inteiro_volta_como_date_sem_hora():
     assert evento.dia_inteiro is True
     assert evento.inicio_utc == date(2026, 3, 10)
     assert evento.fim_utc == date(2026, 3, 11)
+    assert isinstance(evento.inicio_utc, date)
     assert not isinstance(evento.inicio_utc, datetime)
+    assert isinstance(evento.fim_utc, date)
+    assert not isinstance(evento.fim_utc, datetime)
     gerado = gerar_evento(evento)
     assert b"DTSTART;VALUE=DATE:20260310" in gerado
     assert b"T000000" not in gerado
@@ -476,21 +473,42 @@ def test_fixture_mensal_dia_31_preserva_regra():
 
 
 def test_fixture_override_tem_recurrence_id_e_horario_novo():
-    override = parse_evento(_vevent_isolado(_fixture("serie_semanal_com_override.ics"), 1))
+    bruto = _fixture("serie_semanal_com_override.ics")
+    mestre, override = parse_eventos(bruto)
+    assert len(parse_eventos(bruto)) == 2
+    assert mestre.recurrence_id is None
+    assert mestre.rrule == "FREQ=WEEKLY;COUNT=4"
     assert override.recurrence_id == datetime(2026, 3, 16, 13, tzinfo=UTC)
     assert override.inicio_utc == datetime(2026, 3, 16, 18, tzinfo=UTC)
     assert override.titulo == "Reunião de teste remarcada"
-    devolta = parse_evento(gerar_evento(override))
-    assert devolta.recurrence_id == override.recurrence_id
-    assert devolta.inicio_utc == override.inicio_utc
+    devolta = parse_eventos(gerar_evento(override))
+    assert devolta[1].recurrence_id == override.recurrence_id
+    assert devolta[1].inicio_utc == override.inicio_utc
+    assert devolta[0].rrule == mestre.rrule
 
 
-def test_fixture_ocorrencia_cancelada_marca_status():
+def test_fixture_recurso_com_dois_vevents_nao_perde_override():
     bruto = _fixture("serie_semanal_com_ocorrencia_cancelada.ics")
-    mestre = parse_evento(bruto)
+    eventos = parse_eventos(bruto)
+    assert len(eventos) == 2
+    mestre, cancelada = eventos
     assert mestre.status is None
-    cancelada = parse_evento(_vevent_isolado(bruto, 1))
+    assert mestre.recurrence_id is None
+    assert cancelada.uid == mestre.uid
+    assert cancelada.recurrence_id == datetime(2026, 4, 13, 14, tzinfo=UTC)
     assert cancelada.status == "CANCELLED"
+
     gerado = gerar_evento(cancelada)
+    assert gerado.count(b"BEGIN:VEVENT") == 2
     assert b"STATUS:CANCELLED" in gerado
-    assert parse_evento(gerado).status == "CANCELLED"
+    novamente = parse_eventos(gerado)
+    assert len(novamente) == 2
+    assert novamente[1].status == "CANCELLED"
+    assert novamente[1].recurrence_id == cancelada.recurrence_id
+
+
+def test_parse_evento_recusa_recurso_com_varios_vevents():
+    with pytest.raises(ValidationError) as erro:
+        parse_evento(_fixture("serie_semanal_com_ocorrencia_cancelada.ics"))
+    assert erro.value.status == 400
+    assert "parse_eventos" in erro.value.message
