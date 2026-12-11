@@ -1,5 +1,6 @@
 """Persistência em SQLite: conexão, migração e backup."""
 
+from agenda.storage.purge import RETENCOES, ResultadoPurge, purgar
 from agenda.storage.db import (
     MIGRATIONS_DIR,
     SchemaError,
@@ -13,6 +14,9 @@ from agenda.storage.db import (
 
 __all__ = [
     "MIGRATIONS_DIR",
+    "RETENCOES",
+    "ResultadoPurge",
+    "purgar",
     "SchemaError",
     "SchemaMaisNovoError",
     "backup",
