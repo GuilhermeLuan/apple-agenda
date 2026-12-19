@@ -29,7 +29,9 @@ env:
 jobs:
   test:
     name: Verificações mínimas
-    runs-on: ubuntu-latest
+    # Runner próprio (pc-console) em push e em PR de branch do próprio repo; PR de fork
+    # (código de terceiros) fica no ubuntu-latest, nunca na máquina do dono.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","pc-console"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
