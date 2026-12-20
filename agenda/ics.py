@@ -193,14 +193,14 @@ def _extrair(ve: Event, cal: Calendar, fuso) -> EventoICS:
     prop_rec = ve.get("RECURRENCE-ID")
     if prop_rec is not None:
         if "RANGE" in prop_rec.params:
-            raise RecorrenciaNaoSuportada(details={"param": "RANGE"})
+            raise RecorrenciaNaoSuportada(details={"forma": "THISANDFUTURE"})
         recurrence_id = _converter_valor(prop_rec.dt, prop_rec, cal, fuso)
         if isinstance(recurrence_id, datetime):
             recurrence_id = recurrence_id.astimezone(UTC)
 
     if ve.get("RDATE") is not None:
         # 04-contrato-api.md §5: RDATE não é suportado nesta versão.
-        raise RecorrenciaNaoSuportada(details={"propriedade": "RDATE"})
+        raise RecorrenciaNaoSuportada(details={"forma": "RDATE"})
 
     rrule = None
     prop_rrule = ve.get("RRULE")

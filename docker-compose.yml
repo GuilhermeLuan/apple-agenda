@@ -16,7 +16,7 @@ services:
   api:
     # imagem publicada pelo CI em .github/workflows/publish.yml
     # imagem pública publicada pelo workflow em tag de versão; fixe a versão em produção
-    image: ${AGENDA_IMAGE:-ghcr.io/guilhermeluan/apple-agenda:0.1.0}
+    image: ${AGENDA_IMAGE:-ghcr.io/guilhermeluan/apple-agenda:1.0.0}
 
     build:
       context: .

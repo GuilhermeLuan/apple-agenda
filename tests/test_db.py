@@ -111,11 +111,11 @@ class BancoTestCase(unittest.TestCase):
 
 class TestEsquema(BancoTestCase):
     def test_migracao_aplicada_uma_vez(self) -> None:
-        self.assertEqual(self.versao, 1)
-        self.assertEqual(current_version(self.conn), 1)
-        self.assertEqual(init_db(self.conn), 1)
+        self.assertEqual(self.versao, 2)
+        self.assertEqual(current_version(self.conn), 2)
+        self.assertEqual(init_db(self.conn), 2)
         total = self.conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0]
-        self.assertEqual(total, 1)
+        self.assertEqual(total, 2)
 
     def test_quick_check_ok(self) -> None:
         self.assertEqual(self.conn.execute("PRAGMA quick_check").fetchone()[0], "ok")
@@ -157,7 +157,7 @@ class TestEsquema(BancoTestCase):
 
         self.assertEqual(rollback_to(self.conn), 0)
         self.assertEqual(current_version(self.conn), 0)
-        self.assertEqual(init_db(self.conn), 1)
+        self.assertEqual(init_db(self.conn), 2)
         self.assertEqual(esquema(self.conn), esquema(outro))
 
 
@@ -331,10 +331,11 @@ class TestMigracao(BancoTestCase):
     def test_migracao_quebrada_nao_grava_versao(self) -> None:
         migracoes = self.dir / "migrations"
         migracoes.mkdir()
-        shutil.copy(
-            Path(storage_db.MIGRATIONS_DIR) / "001_inicial.sql", migracoes / "001_inicial.sql"
-        )
-        (migracoes / "002_quebrada.sql").write_text(
+        for nome in ("001_inicial.sql", "002_idempotency_rota.sql"):
+            shutil.copy(
+                Path(storage_db.MIGRATIONS_DIR) / nome, migracoes / nome
+            )
+        (migracoes / "003_quebrada.sql").write_text(
             "-- +migrate up\nCREATE TABLE meio (id INTEGER PRIMARY KEY) STRICT;\n"
             "INSERT INTO tabela_que_nao_existe VALUES (1);\n-- +migrate down\nDROP TABLE meio;\n",
             encoding="utf-8",
@@ -346,8 +347,8 @@ class TestMigracao(BancoTestCase):
 
         with self.assertRaises(SchemaError) as erro:
             init_db(self.conn)
-        self.assertIn("002", str(erro.exception))
-        self.assertEqual(current_version(self.conn), 1)
+        self.assertIn("003", str(erro.exception))
+        self.assertEqual(current_version(self.conn), 2)
         self.assertNotIn("meio", nomes(self.conn, "table"))
 
     def test_rollback_recusa_com_auditoria(self) -> None:
@@ -355,7 +356,7 @@ class TestMigracao(BancoTestCase):
         with self.assertRaises(SchemaError) as erro:
             rollback_to(self.conn)
         self.assertIn("audit_log", str(erro.exception))
-        self.assertEqual(current_version(self.conn), 1)
+        self.assertEqual(current_version(self.conn), 2)
 
 
 class TestPermissoes(BancoTestCase):
@@ -388,7 +389,7 @@ class TestBackup(BancoTestCase):
         self.addCleanup(copia.close)
         self.assertEqual(copia.execute("PRAGMA quick_check").fetchone()[0], "ok")
         self.assertEqual(copia.execute("SELECT COUNT(*) FROM calendars").fetchone()[0], 1)
-        self.assertEqual(current_version(copia), 1)
+        self.assertEqual(current_version(copia), 2)
 
     def test_backup_recusa_sobrescrever(self) -> None:
         destino = self.dir / "backup.db"

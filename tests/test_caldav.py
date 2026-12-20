@@ -12,8 +12,10 @@ from unittest import mock
 
 from agenda.caldav import (
     APPLE_INDISPONIVEL,
+    ConfirmacaoPendente,
     CREDENCIAL_APPLE_INVALIDA,
     AppleIndisponivel,
+    ConfirmacaoPendente,
     CredencialAppleInvalida,
     delete_recurso,
     descobrir_shard,
@@ -65,6 +67,9 @@ CALENDARIOS_XML = b"""<?xml version="1.0" encoding="utf-8"?>
 
 RECURSOS_XML = b"""<?xml version="1.0" encoding="utf-8"?>
 <d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/calendarios/pessoal/</d:href>
+    <d:propstat><d:prop><d:getetag>"colecao"</d:getetag></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
   <d:response><d:href>/calendarios/pessoal/a.ics</d:href>
     <d:propstat><d:prop><d:getetag>"e1"</d:getetag></d:prop>
       <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
@@ -152,6 +157,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._responder(401, SEGREDO_APPLE)
             return
         if self.path == "/.well-known/caldav":
+            if self.estado.get("well_known_400"):
+                self._responder(400, b"")
+                return
             if self.estado.get("well_known_para_dorme"):
                 self._redirect("/dorme")
             else:
@@ -291,6 +299,20 @@ class CalDAVTestCase(unittest.TestCase):
         descobertas = [p for p in self.pedidos("GET") if p["caminho"].endswith("/.well-known/caldav")]
         self.assertEqual(len(descobertas), 2)
 
+    def test_well_known_400_usa_propfind_do_principal(self) -> None:
+        # A Apple real responde 400 em /.well-known/caldav; o shard vem do
+        # calendar-home-set do PROPFIND autenticado.
+        self.estado["well_known_400"] = True
+        host = descobrir_shard(self.settings, self.conn, base=self.base)
+        self.assertEqual(host, "127.0.0.1")
+        linhas = self.conn.execute("SELECT host FROM shard_cache WHERE id = 1").fetchone()
+        self.assertEqual(linhas[0], "127.0.0.1")
+        propfinds = [p for p in self.pedidos("PROPFIND")]
+        self.assertEqual(len(propfinds), 2)
+        self.assertIn(b"current-user-principal", propfinds[0]["corpo"])
+        self.assertIn(b"calendar-home-set", propfinds[1]["corpo"])
+        self.assertEqual(len(self.pedidos("GET")), 1)
+
     # --- leitura --------------------------------------------------------
     def test_propfind_calendarios(self) -> None:
         itens = propfind_calendarios(self.settings, self.conn, base=self.base)
@@ -401,7 +423,7 @@ class CalDAVTestCase(unittest.TestCase):
         self.assertEqual(len(self.pedidos("PUT")), 1)
 
     def test_put_com_500_nao_repete(self) -> None:
-        with self.assertRaises(AppleIndisponivel):
+        with self.assertRaises(ConfirmacaoPendente):
             put_recurso(
                 self.settings,
                 self.conn,
@@ -424,7 +446,7 @@ class CalDAVTestCase(unittest.TestCase):
         )
 
     def test_delete_com_500_nao_repete(self) -> None:
-        with self.assertRaises(AppleIndisponivel):
+        with self.assertRaises(ConfirmacaoPendente):
             delete_recurso(
                 self.settings, self.conn, "/calendarios/pessoal/erro.ics", base=self.base
             )

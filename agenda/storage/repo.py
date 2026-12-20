@@ -168,6 +168,23 @@ class CalendarsRepo:
         return list(conn.execute(sql, parametros))
 
     @staticmethod
+    def list_completos(
+        conn: sqlite3.Connection, *, tipo: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Linhas completas (com href e sincronizado_em) para os handlers."""
+        if tipo is None:
+            return list(
+                conn.execute(
+                    "SELECT * FROM calendars ORDER BY nome"
+                )
+            )
+        return list(
+            conn.execute(
+                "SELECT * FROM calendars WHERE tipo = ? ORDER BY nome", (tipo,)
+            )
+        )
+
+    @staticmethod
     def delete_calendar(conn: sqlite3.Connection, calendar_id: str) -> int:
         """Apaga o calendário; `resources` cai por ON DELETE CASCADE."""
         cur = conn.execute("DELETE FROM calendars WHERE calendar_id = ?", (calendar_id,))
@@ -431,15 +448,47 @@ class IdempotencyRepo:
 
         with transacao(conn):
             linha = conn.execute(
-                "SELECT body_hash, status, resposta_json FROM idempotency "
-                "WHERE chave = ? AND token_id = ?",
-                (chave, token_id),
+                "SELECT body_hash, status, resposta_json, criado_em FROM idempotency "
+                "WHERE chave = ? AND token_id = ? AND rota = ?",
+                (chave, token_id, rota),
             ).fetchone()
 
             if linha is not None:
                 if linha["body_hash"] != body_hash:
                     return Reserva(CONFLITANTE)
                 if linha["status"] is None:
+                    from agenda.errors import CONFIRMACAO_PENDENTE, mensagem, status_de
+
+                    try:
+                        criado_em = datetime.strptime(
+                            str(linha["criado_em"]), FORMATO_TS
+                        ).replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        criado_em = referencia
+                    if referencia - criado_em > timedelta(minutes=5):
+                        corpo = {
+                            "ok": False,
+                            "error": {
+                                "code": CONFIRMACAO_PENDENTE,
+                                "message": mensagem(CONFIRMACAO_PENDENTE),
+                            },
+                        }
+                        conn.execute(
+                            "UPDATE idempotency SET status = ?, resposta_json = ? "
+                            "WHERE chave = ? AND token_id = ? AND rota = ? AND status IS NULL",
+                            (
+                                status_de(CONFIRMACAO_PENDENTE),
+                                _json_ou_texto(corpo),
+                                chave,
+                                token_id,
+                                rota,
+                            ),
+                        )
+                        return Reserva(
+                            REPLAY,
+                            status_de(CONFIRMACAO_PENDENTE),
+                            _json_ou_texto(corpo),
+                        )
                     return Reserva(EM_VOO)
                 return Reserva(REPLAY, linha["status"], linha["resposta_json"])
 
@@ -458,6 +507,7 @@ class IdempotencyRepo:
         token_id: str,
         status: int,
         resposta_json: str | None = None,
+        rota: str | None = None,
         agora: datetime | None = None,
         validade: timedelta | None = None,
     ) -> int:
@@ -465,20 +515,55 @@ class IdempotencyRepo:
         expira = para_ts(
             (agora or datetime.now(timezone.utc)) + (validade or IdempotencyRepo.VALIDADE)
         )
-        cur = conn.execute(
+        sql = (
             "UPDATE idempotency SET status = ?, resposta_json = ?, expira_em = ? "
-            "WHERE chave = ? AND token_id = ? AND status IS NULL",
-            (status, _json_ou_texto(resposta_json), expira, chave, token_id),
+            "WHERE chave = ? AND token_id = ? AND status IS NULL"
+        )
+        parametros: list[Any] = [
+            status,
+            _json_ou_texto(resposta_json),
+            expira,
+            chave,
+            token_id,
+        ]
+        if rota is not None:
+            sql += " AND rota = ?"
+            parametros.append(rota)
+        cur = conn.execute(sql, parametros)
+        return cur.rowcount
+
+    @staticmethod
+    def liberar(
+        conn: sqlite3.Connection,
+        *,
+        chave: str,
+        token_id: str,
+        rota: str,
+    ) -> int:
+        """Apaga reserva que falhou antes do envio: a chave volta a ficar livre."""
+        cur = conn.execute(
+            "DELETE FROM idempotency WHERE chave = ? AND token_id = ? AND rota = ? "
+            "AND status IS NULL",
+            (chave, token_id, rota),
         )
         return cur.rowcount
 
     @staticmethod
     def get(
-        conn: sqlite3.Connection, chave: str, token_id: str
+        conn: sqlite3.Connection,
+        chave: str,
+        token_id: str,
+        rota: str | None = None,
     ) -> sqlite3.Row | None:
+        if rota is None:
+            return conn.execute(
+                "SELECT * FROM idempotency WHERE chave = ? AND token_id = ? "
+                "ORDER BY criado_em LIMIT 1",
+                (chave, token_id),
+            ).fetchone()
         return conn.execute(
-            "SELECT * FROM idempotency WHERE chave = ? AND token_id = ?",
-            (chave, token_id),
+            "SELECT * FROM idempotency WHERE chave = ? AND token_id = ? AND rota = ?",
+            (chave, token_id, rota),
         ).fetchone()
 
     @staticmethod
@@ -634,7 +719,7 @@ class AuditRepo:
         """
         sql = (
             "SELECT audit_id, ts, agente, acao, recurso_tipo, recurso_id, calendar_id, "
-            "resultado, request_id, antes, depois "
+            "alias, uid, resultado, request_id, antes, depois "
             "FROM audit_log "
             "WHERE categoria = ? AND resultado IN ('success', 'failed', 'unknown') "
             "AND ts >= ? AND ts < ?"

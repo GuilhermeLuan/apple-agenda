@@ -61,6 +61,10 @@ docker compose logs -f
 
 ## Estado
 
-Etapa 0 em andamento: base do serviço, banco, tokens e base de testes prontos.
-Rotas de leitura, escrita, auditoria e deploy vêm nas etapas 1 a 4. Acompanhe
-pelas issues do projeto no Linear.
+**v1.0.0** implementada no código: F1–F4 e F7–F12 (leitura de calendários,
+eventos e lembretes; criação de evento e lembrete; conclusão idempotente de
+lembrete; saúde; auditoria; token por agente com escopo), com validação
+estrita, idempotência, redaction de segredo e limites HTTP. F5/F6 (edição e
+exclusão de eventos) ficam para a v1.1. DS1 (usuário dedicado `agenda`) e DS5 (backup cifrado)
+foram decididas; deploy no servidor e rodada contra a agenda real dependem de
+acesso/credenciais do operador.

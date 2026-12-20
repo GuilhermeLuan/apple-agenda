@@ -125,7 +125,7 @@ api-apple-agenda/
 | Item | Decisão |
 |---|---|
 | Problema | O shard (`p171-caldav.icloud.com`) varia por conta e pode mudar. Fixar em código quebra o serviço. |
-| Solução | `GET https://caldav.icloud.com/.well-known/caldav` com Basic; capturar o host final após redirect. Guardar em `shard_cache(host, descoberto_em)`. |
+| Solução | `GET https://caldav.icloud.com/.well-known/caldav` com Basic; capturar o host final após redirect. Se a Apple responder 400/404/405 no well-known (comportamento observado em 2026-12-20), fazer `PROPFIND` autenticado no principal e usar o host do `calendar-home-set`. Guardar em `shard_cache(host, descoberto_em)`. |
 | Validade | 24h. Falha de conexão, 301/404 ou host recusado em leitura: descobrir de novo e repetir **uma vez** a leitura. |
 | Escrita | Sem retry após erro de shard. A `Idempotency-Key` torna seguro o reenvio pelo agente. |
 | Falha total | 503 `APPLE_INDISPONIVEL`; sem lista parcial. |

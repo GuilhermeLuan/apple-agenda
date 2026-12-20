@@ -30,6 +30,11 @@ def _escrever(arquivo: Path, texto: str, **kw) -> None:
 class LoadSettingsTeste(unittest.TestCase):
     def setUp(self) -> None:
         self.pasta = Path(tempfile.mkdtemp(prefix="agenda-cfg-"))
+        # Isola o cwd do `.env` real do repositório: o teste não pode depender
+        # de o checkout ter ou não credenciais locais.
+        self._cwd = Path.cwd()
+        os.chdir(self.pasta)
+        self.addCleanup(os.chdir, self._cwd)
         self.limpar = mock.patch.dict(os.environ, {}, clear=False)
         self.limpar.start()
         for chave in (
@@ -62,7 +67,8 @@ class LoadSettingsTeste(unittest.TestCase):
 
     def test_le_arquivo_com_comentario_e_aspas(self) -> None:
         arquivo = self.pasta / "teste.env"
-        _escrever(arquivo, 
+        _escrever(
+            arquivo,
             "# comentário\n"
             "APPLE_ID=arquivo@exemplo.com\n"
             'APPLE_APP_PASSWORD="senha com espaço"\n'
