@@ -126,7 +126,7 @@ Resposta `200`:
   "ok": true,
   "data": {
     "status": "ok",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "server_time": "2026-12-11T12:00:00Z",
     "checks": {
       "database": {"status": "ok"},
@@ -141,7 +141,7 @@ Resposta `200`:
 Degradado ainda é `200`, com motivo:
 
 ```json
-{"ok": true, "data": {"status": "degraded", "version": "1.0.0", "checks": {"apple_credential": {"status": "error", "message": "Credencial recusada pela Apple"}, "caldav": {"status": "error", "message": "Sem conexão com o shard"}}}, "request_id": "req_01J9Z8K4"}
+{"ok": true, "data": {"status": "degraded", "version": "1.1.0", "checks": {"apple_credential": {"status": "error", "message": "Credencial recusada pela Apple"}, "caldav": {"status": "error", "message": "Sem conexão com o shard"}}}, "request_id": "req_01J9Z8K4"}
 ```
 
 Erro principal: `503 BANCO_INDISPONIVEL` se o SQLite não abrir. Nunca devolve senha ou token.
