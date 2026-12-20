@@ -560,6 +560,89 @@ def test_cli_recusa_audit_read_sem_operador(tmp_path, capsys):
     assert not TOKEN_RE.search(erro)
 
 
+def test_cli_preset_expande_escopos_e_todos(tmp_path, capsys):
+    caminho = tmp_path / "cli.db"
+    _novo_banco(caminho).close()
+
+    codigo = cli_main(
+        [
+            "emitir",
+            "--db",
+            str(caminho),
+            "--agente",
+            "openbot",
+            "--preset",
+            "escrita",
+            "--alias",
+            "pessoal",
+            "--alias",
+            "lembretes",
+        ]
+    )
+    saida = capsys.readouterr().out
+    assert codigo == 0
+    token = TOKEN_RE.search(saida).group(0)
+    conn = storage_db.connect(caminho)
+    info = verificar(conn, token)
+    assert info is not None
+    assert info.escopos == (
+        "events:pessoal:read",
+        "events:pessoal:create",
+        "events:pessoal:update",
+        "reminders:lembretes:read",
+        "reminders:lembretes:create",
+        "reminders:lembretes:update",
+    )
+    conn.close()
+
+    codigo = cli_main(
+        [
+            "emitir",
+            "--db",
+            str(caminho),
+            "--agente",
+            "total",
+            "--preset",
+            "escrita",
+            "--todos",
+            "--preset",
+            "exclusao",
+            "--alias",
+            "pessoal",
+        ]
+    )
+    saida = capsys.readouterr().out
+    assert codigo == 0
+    token = TOKEN_RE.search(saida).group(0)
+    conn = storage_db.connect(caminho)
+    info = verificar(conn, token)
+    assert info is not None
+    assert "events:trabalho:create" in info.escopos
+    assert "reminders:lembretes:update" in info.escopos
+    assert "events:pessoal:delete" in info.escopos
+    assert "events:pessoal:read" in info.escopos
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ["--preset", "escrita"],
+        ["--preset", "escrita", "--alias", "inexistente"],
+        ["--alias", "pessoal"],
+        ["--todos"],
+        [],
+    ],
+)
+def test_cli_preset_recusa_combinacao_invalida(tmp_path, capsys, argumentos):
+    caminho = tmp_path / "cli.db"
+    _novo_banco(caminho).close()
+    assert cli_main(["emitir", "--db", str(caminho), "--agente", "x", *argumentos]) == 2
+    erro = capsys.readouterr().err
+    assert erro
+    assert not TOKEN_RE.search(erro)
+
+
 def test_cli_avisa_quando_banco_nao_existe(tmp_path, capsys):
     codigo = cli_main(["listar", "--db", str(tmp_path / "nao-existe.db")])
     assert codigo == 1

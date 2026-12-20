@@ -125,8 +125,10 @@ def resolver_calendario(
     return linha
 
 
-def alias_ou_none(linha: sqlite3.Row) -> str | None:
-    return alias_do_calendario(linha)
+def alias_ou_none(
+    linha: sqlite3.Row, aliases: dict[str, str] | None = None
+) -> str | None:
+    return alias_do_calendario(linha, aliases)
 
 
 def calendarios_permitidos(
@@ -146,7 +148,7 @@ def calendarios_permitidos(
         for linha in linhas:
             if linha["tipo"] != tipo:
                 continue
-            alias = alias_do_calendario(linha)
+            alias = alias_do_calendario(linha, settings.aliases)
             if alias is None:
                 continue
             if recurso_do_alias(alias) != recurso:

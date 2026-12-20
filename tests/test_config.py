@@ -50,6 +50,11 @@ class LoadSettingsTeste(unittest.TestCase):
             "AGENDA_ENV_FILE",
             "APPLE_ID",
             "APPLE_APP_PASSWORD",
+            "AGENDA_ALIAS_PESSOAL",
+            "AGENDA_ALIAS_TRABALHO",
+            "AGENDA_ALIAS_FACULDADE",
+            "AGENDA_ALIAS_ESTUDOS",
+            "AGENDA_ALIAS_LEMBRETES",
         ):
             os.environ.pop(chave, None)
 
@@ -132,6 +137,30 @@ class LoadSettingsTeste(unittest.TestCase):
         for valor in ("1", "true", "sim", "yes", "on"):
             os.environ["AGENDA_ALLOW_DELETE"] = valor
             self.assertTrue(load_settings().allow_delete, valor)
+
+    def test_aliases_padrao_e_override_por_ambiente(self) -> None:
+        os.environ.update(AMBIENTE_BASE)
+        cfg = load_settings()
+        self.assertEqual(cfg.aliases["lembretes"], "Lembretes")
+        self.assertEqual(cfg.aliases["pessoal"], "Pessoal")
+
+        os.environ["AGENDA_ALIAS_LEMBRETES"] = "Lembretes ⚠️"
+        cfg = load_settings()
+        self.assertEqual(cfg.aliases["lembretes"], "Lembretes ⚠️")
+
+    def test_aliases_vazio_duplicado_ou_controle_falha(self) -> None:
+        os.environ.update(AMBIENTE_BASE)
+        os.environ["AGENDA_ALIAS_LEMBRETES"] = "   "
+        with self.assertRaises(ConfigError):
+            load_settings()
+
+        os.environ["AGENDA_ALIAS_LEMBRETES"] = "Pessoal"
+        with self.assertRaises(ConfigError):
+            load_settings()
+
+        os.environ["AGENDA_ALIAS_LEMBRETES"] = "Lembretes\nruim"
+        with self.assertRaises(ConfigError):
+            load_settings()
 
     def test_repr_nao_mostra_a_senha(self) -> None:
         os.environ.update(AMBIENTE_BASE)

@@ -11,15 +11,19 @@ import hashlib
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Mapping
 from typing import Iterable
 
+from agenda.config import (
+    ALIASES,
+    ALIASES_EVENTOS,
+    ALIASES_PADRAO,
+    ALIAS_LEMBRETES,
+)
 from agenda.errors import ESCOPO_INSUFICIENTE, Forbidden
 from agenda.router import RequestContext
 from agenda.tokens import TokenInfo
 
-ALIASES_EVENTOS = ("pessoal", "trabalho", "faculdade", "estudos")
-ALIAS_LEMBRETES = "lembretes"
-ALIASES = ALIASES_EVENTOS + (ALIAS_LEMBRETES,)
 ACOES = ("read", "create", "update", "delete")
 
 _ALIAS_RES = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -37,8 +41,17 @@ def normalizar_nome(valor: object) -> str:
     return " ".join(sem_acento.casefold().split())
 
 
-def alias_do_calendario(linha: sqlite3.Row | dict) -> str | None:
-    """Alias fixo do calendário/lista, ou None quando não é um dos conhecidos."""
+def alias_do_calendario(
+    linha: sqlite3.Row | dict,
+    aliases: Mapping[str, str] | None = None,
+) -> str | None:
+    """Alias canônico do calendário/lista, ou None quando não é um dos conhecidos.
+
+    `aliases` mapeia alias -> nome exibido configurado (Settings.aliases); sem
+    ele vale o mapa padrão (`Pessoal`, `Trabalho`, ..., `Lembretes`). A
+    comparação normaliza acento, caixa e espaços, como na v1.
+    """
+    mapa = aliases if aliases is not None else ALIASES_PADRAO
     tipo = linha["tipo"] if "tipo" in linha.keys() else None
     nome = normalizar_nome(linha["nome"] if "nome" in linha.keys() else "")
     href = str(linha["href"] if "href" in linha.keys() else "")
@@ -49,7 +62,13 @@ def alias_do_calendario(linha: sqlite3.Row | dict) -> str | None:
         candidatos.append(normalizar_nome(segmento.removesuffix(".ics")))
 
     if tipo == "reminders":
-        alvos = {ALIAS_LEMBRETES, "reminders", "reminders list"}
+        alvo = normalizar_nome(
+            mapa.get(ALIAS_LEMBRETES, ALIASES_PADRAO[ALIAS_LEMBRETES])
+        )
+        alvos = {alvo}
+        # Compatibilidade com o fallback da v1 quando o alvo não foi trocado.
+        if alvo == normalizar_nome(ALIASES_PADRAO[ALIAS_LEMBRETES]):
+            alvos.update({ALIAS_LEMBRETES, "reminders", "reminders list"})
         for candidato in candidatos:
             if candidato in alvos:
                 return ALIAS_LEMBRETES
@@ -57,7 +76,10 @@ def alias_do_calendario(linha: sqlite3.Row | dict) -> str | None:
 
     for candidato in candidatos:
         for alias in ALIASES_EVENTOS:
-            if candidato == alias:
+            alvo = normalizar_nome(
+                mapa.get(alias, ALIASES_PADRAO[alias])
+            )
+            if candidato == alvo:
                 return alias
     return None
 
