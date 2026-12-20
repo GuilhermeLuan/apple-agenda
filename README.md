@@ -50,9 +50,11 @@ fora do projeto.
 ## Container
 
 `Dockerfile` e `docker-compose.yml` estão na raiz, com a imagem publicada no
-GHCR pelo workflow `.github/workflows/publish.yml`. O `docker-compose.yml` usa
-`ghcr.io/SEU_USUARIO/apple-agenda`: troque pelo dono do repositório ou defina
-`AGENDA_IMAGE`.
+GHCR pelo workflow `.github/workflows/publish.yml`: push na `main` publica
+`latest` e `sha-<commit>`, enquanto tags `vX.Y.Z` publicam a versão (`1.0.0`,
+`1.0`); PR para `main` roda testes e valida o build sem publicar. O
+`docker-compose.yml` usa `ghcr.io/SEU_USUARIO/apple-agenda`: troque pelo dono
+do repositório ou defina `AGENDA_IMAGE`.
 
 ```bash
 docker compose up -d
