@@ -52,7 +52,7 @@ CATALOGO: dict[str, tuple[int, str]] = {
     REQUISICAO_INVALIDA: (400, "A requisição não pôde ser lida. Verifique o JSON e os parâmetros."),
     PARAMETROS_OBRIGATORIOS: (400, "Informe os campos obrigatórios: {campos}."),
     JANELA_EXCEDIDA: (400, "O período máximo por consulta é de 90 dias."),
-    CONFIRMACAO_OBRIGATORIA: (400, "Para apagar, envie confirm=true. A exclusão é definitiva."),
+    CONFIRMACAO_OBRIGATORIA: (400, "Para apagar, envie confirm_uid com o UID do evento. A exclusão é definitiva."),
     IDEMPOTENCY_KEY_AUSENTE: (400, "Envie o header Idempotency-Key para criar com segurança."),
     VALIDACAO_FALHOU: (400, "Um ou mais campos são inválidos."),
     TOKEN_AUSENTE: (401, "Token de acesso ausente."),
@@ -76,7 +76,7 @@ CATALOGO: dict[str, tuple[int, str]] = {
         409,
         "A mesma Idempotency-Key foi usada com um corpo diferente.",
     ),
-    IDEMPOTENCIA_EM_VOO: (409, "A mesma Idempotency-Key já está em processamento."),
+    IDEMPOTENCIA_EM_VOO: (409, "A mesma Idempotency-Key já está em processamento. Aguarde a primeira terminar."),
     PAYLOAD_EXCEDIDO: (413, "O corpo da requisição passa de 64 KB."),
     FUSO_INVALIDO: (422, "Fuso inválido. Use um nome IANA, como America/Sao_Paulo."),
     RRULE_NAO_SUPORTADA: (
@@ -98,7 +98,7 @@ CATALOGO: dict[str, tuple[int, str]] = {
     ),
     APPLE_INDISPONIVEL: (
         503,
-        "O calendário da Apple está indisponível no momento. Nada foi alterado.",
+        "O calendário da Apple está indisponível; nada foi alterado.",
     ),
     CREDENCIAL_APPLE_INVALIDA: (
         503,
@@ -107,7 +107,7 @@ CATALOGO: dict[str, tuple[int, str]] = {
     BANCO_INDISPONIVEL: (503, "O banco local está indisponível. Tente de novo."),
     CONFIRMACAO_PENDENTE: (
         503,
-        "A escrita foi enviada, mas a leitura de confirmação falhou. Consulte o id antes de repetir.",
+        "A escrita pode ter sido aplicada. Consulte o id ou o uid antes de repetir.",
     ),
     HOST_INVALIDO: (421, "Host não permitido. Use 127.0.0.1 ou localhost."),
     ORIGEM_PROIBIDA: (403, "Requisições com Origin não são aceitas."),
@@ -158,8 +158,11 @@ class AppError(Exception):
     ) -> None:
         if code is not None:
             self.code = code
+        if self.code in CATALOGO:
+            self.status = CATALOGO[self.code][0]
         self.detail = detail
         self.details = details
+        self.headers: dict[str, str] = {}
         self.message = message or mensagem(self.code, **(details or {}))
         super().__init__(self.message)
 
@@ -198,6 +201,14 @@ class EdicaoBloqueada(AppError):
     status = 409
     code = EDICAO_BLOQUEADA
 
+    def __init__(self, motivo: str = "serie", **kwargs) -> None:
+        kwargs.setdefault("details", {"motivo": motivo})
+        super().__init__(**kwargs)
+
+    @property
+    def motivo(self) -> str:
+        return str((self.details or {}).get("motivo") or "serie")
+
 
 class TipoConteudoInvalido(AppError):
     status = 415
@@ -227,3 +238,8 @@ class MetodoNaoPermitido(AppError):
 class PayloadExcedido(AppError):
     status = 413
     code = PAYLOAD_EXCEDIDO
+
+
+class CabecalhosExcedidos(AppError):
+    status = 431
+    code = CABECALHOS_EXCEDIDOS

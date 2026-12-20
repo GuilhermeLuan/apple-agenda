@@ -25,7 +25,9 @@ import re
 import socket
 import ssl
 import sqlite3
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection, HTTPSConnection
@@ -46,7 +48,10 @@ from agenda.config import Settings
 from agenda.storage.repo import ShardRepo
 from agenda.errors import (
     APPLE_INDISPONIVEL,
+    CONFIRMACAO_PENDENTE,
     CREDENCIAL_APPLE_INVALIDA,
+    PRECONDICAO_FALHOU,
+    SERVICO_SOBRECARGA,
     AppError,
 )
 
@@ -109,6 +114,81 @@ class CredencialAppleInvalida(AppError):
     code = CREDENCIAL_APPLE_INVALIDA
 
 
+class ConfirmacaoPendente(AppError):
+    """503 CONFIRMACAO_PENDENTE: PUT/DELETE pode ter sido aplicado."""
+
+    status = 503
+    code = CONFIRMACAO_PENDENTE
+
+
+class PrecondicaoFalhou(AppError):
+    """412 PRECONDICAO_FALHOU (If-Match vencido ou If-None-Match que colidiu)."""
+
+    status = 412
+    code = PRECONDICAO_FALHOU
+
+
+class ServicoSobrecarga(AppError):
+    """503 SERVICO_SOBRECARGA: fila cheia ou circuito aberto."""
+
+    status = 503
+    code = SERVICO_SOBRECARGA
+
+
+class AppleNaoEncontrado(Exception):
+    """404 da Apple num PUT: o alvo não existe."""
+
+
+# Proteção de concorrência e circuito por host (02 §7.2, §7.3, 03 §5.9).
+_MAX_CONCORRENTES = 2
+_MAX_FILA = 20
+_SEMAFORO = threading.BoundedSemaphore(_MAX_CONCORRENTES)
+_FILA_LOCK = threading.Lock()
+_FILA_ESPERA = 0
+_CIRCUITO_LOCK = threading.Lock()
+_CIRCUITO: dict[str, dict] = {}
+
+
+def reset_protecao() -> None:
+    """Só para testes: zera fila e circuitos em memória."""
+    global _FILA_ESPERA
+    with _FILA_LOCK:
+        _FILA_ESPERA = 0
+    with _CIRCUITO_LOCK:
+        _CIRCUITO.clear()
+
+
+def _circuito_aberto(chave: str) -> int:
+    agora = time.monotonic()
+    with _CIRCUITO_LOCK:
+        estado = _CIRCUITO.get(chave)
+        if not estado:
+            return 0
+        aberto_ate = estado.get("aberto_ate", 0.0)
+        if aberto_ate > agora:
+            return max(1, int(aberto_ate - agora + 0.999))
+        if aberto_ate:
+            estado["aberto_ate"] = 0.0  # meio-aberto: deixa a sondagem passar
+            estado["falhas"].clear()
+    return 0
+
+
+def _circuito_registrar(chave: str, falhou: bool) -> None:
+    agora = time.monotonic()
+    with _CIRCUITO_LOCK:
+        estado = _CIRCUITO.setdefault(chave, {"falhas": deque(), "aberto_ate": 0.0})
+        if not falhou:
+            estado["falhas"].clear()
+            estado["aberto_ate"] = 0.0
+            return
+        falhas = estado["falhas"]
+        falhas.append(agora)
+        while falhas and agora - falhas[0] > 60.0:
+            falhas.popleft()
+        if len(falhas) >= 5:
+            estado["aberto_ate"] = agora + 60.0
+
+
 @dataclass(frozen=True)
 class CalendarioRemoto:
     href: str
@@ -153,24 +233,70 @@ def descobrir_shard(
     base: str | None = None,
     timeouts: tuple[float, float] | None = None,
 ) -> str:
-    """Host do shard, do cache de 24h ou do well-known. `conn` guarda o cache."""
+    """Host do shard, do cache de 24h, do well-known ou do principal. `conn` guarda o cache.
+
+    A Apple passou a responder 400 em `/.well-known/caldav`; nesse caso o
+    shard vem do host do `calendar-home-set` devolvido pelo PROPFIND
+    autenticado no principal.
+    """
     em_cache = _shard_ler(conn)
     if em_cache:
         return em_cache
 
     raiz = _raiz(base)
-    resposta = _pedir(
-        "GET",
-        raiz + "/.well-known/caldav",
-        settings=settings,
-        base=base,
-        timeouts=timeouts,
-    )
-    host = urlsplit(resposta.url).hostname or ""
+    try:
+        resposta = _pedir(
+            "GET",
+            raiz + "/.well-known/caldav",
+            settings=settings,
+            base=base,
+            timeouts=timeouts,
+        )
+        host = urlsplit(resposta.url).hostname or ""
+    except AppleIndisponivel as exc:
+        status_apple = (exc.details or {}).get("status_apple")
+        if status_apple not in (400, 404, 405):
+            raise
+        host = _shard_por_propfind(
+            settings, raiz, base=base, timeouts=timeouts
+        )
     if not _host_permitido(host, base):
         raise AppleIndisponivel(details={"motivo": "host fora da Apple"})
     _shard_gravar(conn, host)
     return host
+
+
+def _shard_por_propfind(
+    settings: Settings,
+    raiz: str,
+    *,
+    base: str | None,
+    timeouts: tuple[float, float] | None,
+) -> str:
+    """Descobre o host do shard pelo `calendar-home-set` autenticado."""
+    resposta = _pedir(
+        "PROPFIND",
+        raiz + "/",
+        settings=settings,
+        base=base,
+        corpo=PROP_PRINCIPAL,
+        cabecalhos={"Depth": "0", "Content-Type": "application/xml; charset=utf-8"},
+        timeouts=timeouts,
+    )
+    principal = _primeiro_href(resposta.corpo, "d:current-user-principal") or "/"
+    resposta = _pedir(
+        "PROPFIND",
+        _url(raiz, principal),
+        settings=settings,
+        base=base,
+        corpo=PROP_HOME,
+        cabecalhos={"Depth": "0", "Content-Type": "application/xml; charset=utf-8"},
+        timeouts=timeouts,
+    )
+    home = _primeiro_href(resposta.corpo, "c:calendar-home-set")
+    if not home:
+        raise AppleIndisponivel(details={"motivo": "calendar-home-set ausente"})
+    return urlsplit(home).hostname or urlsplit(raiz).hostname or ""
 
 
 def _shard_ler(conn: sqlite3.Connection) -> str | None:
@@ -269,6 +395,7 @@ def put_recurso(
     corpo: bytes,
     *,
     etag: str | None = None,
+    if_none_match: bool = False,
     base: str | None = None,
     timeouts: tuple[float, float] | None = None,
 ) -> str | None:
@@ -277,6 +404,8 @@ def put_recurso(
     cabecalhos = {"Content-Type": "text/calendar; charset=utf-8"}
     if etag:
         cabecalhos["If-Match"] = etag
+    if if_none_match:
+        cabecalhos["If-None-Match"] = "*"
     resposta = _pedir(
         "PUT",
         _url(raiz, href),
@@ -339,36 +468,103 @@ def _pedir(
     timeouts: tuple[float, float] | None = None,
     aceitar_404: bool = False,
 ) -> _Resposta:
-    """Uma operação com a política de retry da 03 §5.8."""
+    """Uma operação com a política de retry da 03 §5.8 e limites de 02 §7.2."""
+    global _FILA_ESPERA
     esperas = (0.0,) + BACKOFF_LEITURA if leitura else (0.0,)
     ultimo_erro: Exception | None = None
+    chave_circuito = urlsplit(url).netloc
+    retry_circuito = _circuito_aberto(chave_circuito)
+    if retry_circuito:
+        erro = ServicoSobrecarga()
+        erro.headers = {"Retry-After": str(retry_circuito)}
+        raise erro
 
-    for indice, espera in enumerate(esperas):
-        if espera:
-            _pausa(espera * (1 + random.uniform(0, 0.2)))
-        try:
-            return _uma_requisicao(
-                metodo,
-                url,
-                settings=settings,
-                base=base,
-                corpo=corpo,
-                cabecalhos=cabecalhos,
-                timeouts=timeouts,
-            )
-        except _FalhaHTTP as falha:
-            if aceitar_404 and falha.status == 404:
-                raise _NaoEncontrado() from falha
-            if leitura and falha.status >= 500 and indice < len(esperas) - 1:
-                ultimo_erro = falha
-                continue
-            raise _erro_apple(falha.status) from None
-        except (TimeoutError, socket.timeout, ConnectionError, URLError) as erro:
-            ultimo_erro = erro
-            if indice < len(esperas) - 1:
-                continue
-            break
+    with _FILA_LOCK:
+        if _FILA_ESPERA >= _MAX_FILA:
+            erro = ServicoSobrecarga()
+            erro.headers = {"Retry-After": "1"}
+            raise erro
+        _FILA_ESPERA += 1
+    adquirido = False
+    try:
+        adquirido = _SEMAFORO.acquire(timeout=30.0)
+        if not adquirido:
+            erro = ServicoSobrecarga()
+            erro.headers = {"Retry-After": "1"}
+            raise erro
+        for indice, espera in enumerate(esperas):
+            if espera:
+                _pausa(espera * (1 + random.uniform(0, 0.2)))
+            try:
+                resposta = _uma_requisicao(
+                    metodo,
+                    url,
+                    settings=settings,
+                    base=base,
+                    corpo=corpo,
+                    cabecalhos=cabecalhos,
+                    timeouts=timeouts,
+                )
+                _circuito_registrar(chave_circuito, falhou=False)
+                return resposta
+            except _FalhaHTTP as falha:
+                if falha.status >= 500:
+                    _circuito_registrar(chave_circuito, falhou=True)
+                if aceitar_404 and falha.status == 404:
+                    raise _NaoEncontrado() from falha
+                if not leitura:
+                    if falha.status == 412:
+                        raise PrecondicaoFalhou() from None
+                    if falha.status == 404:
+                        raise AppleNaoEncontrado() from None
+                    if falha.status in (401, 403):
+                        raise CredencialAppleInvalida() from None
+                    if falha.status == 429:
+                        raise AppleIndisponivel() from None
+                    if falha.status >= 500:
+                        raise ConfirmacaoPendente() from None
+                    raise ConfirmacaoPendente() from None
+                if leitura and falha.status >= 500 and indice < len(esperas) - 1:
+                    ultimo_erro = falha
+                    continue
+                raise _erro_apple(falha.status) from None
+            except (TimeoutError, socket.timeout) as erro:
+                _circuito_registrar(chave_circuito, falhou=True)
+                ultimo_erro = erro
+                if not leitura:
+                    raise ConfirmacaoPendente() from None
+                if indice < len(esperas) - 1:
+                    continue
+                break
+            except (ConnectionResetError, BrokenPipeError) as erro:
+                _circuito_registrar(chave_circuito, falhou=True)
+                ultimo_erro = erro
+                if not leitura:
+                    raise ConfirmacaoPendente() from None
+                if indice < len(esperas) - 1:
+                    continue
+                break
+            except URLError as erro:
+                _circuito_registrar(chave_circuito, falhou=True)
+                ultimo_erro = erro
+                razao = getattr(erro, "reason", None)
+                if isinstance(razao, (TimeoutError, socket.timeout)):
+                    if not leitura:
+                        raise ConfirmacaoPendente() from None
+                elif not leitura:
+                    # DNS/TLS/conexão recusada antes de enviar o corpo.
+                    raise AppleIndisponivel() from None
+                if indice < len(esperas) - 1:
+                    continue
+                break
+    finally:
+        if adquirido:
+            _SEMAFORO.release()
+        with _FILA_LOCK:
+            _FILA_ESPERA = max(0, _FILA_ESPERA - 1)
 
+    if not leitura:
+        raise AppleIndisponivel() from ultimo_erro
     raise _erro_apple(None) from ultimo_erro
 
 
@@ -663,6 +859,11 @@ def _corpo_multiget(hrefs: Iterable[str]) -> bytes:
 
 
 def _xml(corpo: bytes) -> ET.Element:
+    if len(corpo) > 5 * 1024 * 1024:
+        raise AppleIndisponivel(details={"motivo": "XML grande demais"})
+    maiusculo = corpo.upper()
+    if b"<!DOCTYPE" in maiusculo or b"<!ENTITY" in maiusculo:
+        raise AppleIndisponivel(details={"motivo": "XML com DOCTYPE/ENTITY"})
     try:
         return ET.fromstring(corpo)
     except ET.ParseError as erro:
@@ -739,8 +940,8 @@ def _ler_recursos(corpo: bytes) -> list[RecursoRemoto]:
     itens: list[RecursoRemoto] = []
     for resposta in _respostas(_xml(corpo)):
         href = resposta.findtext("d:href", default="", namespaces=NS)
-        if not href:
-            continue
+        if not href or href.endswith("/"):
+            continue  # a Apple devolve a própria coleção do calendário no Depth: 1
         etag = resposta.findtext("d:propstat/d:prop/d:getetag", default=None, namespaces=NS)
         itens.append(RecursoRemoto(href=_caminho_canonico(href), etag=etag))
     return itens

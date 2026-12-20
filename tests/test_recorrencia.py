@@ -46,9 +46,6 @@ UTC = timezone.utc
 SP = ZoneInfo("America/Sao_Paulo")
 BERLIM = ZoneInfo("Europe/Berlin")
 
-xfail_ini16 = pytest.mark.xfail(strict=True, reason="INI-16 não implementada")
-
-
 def eventos(nome: str):
     return parse_eventos((FIXTURES / nome).read_bytes())
 
@@ -66,7 +63,6 @@ def locais(ocorrencias, fuso=SP):
 class RecorrenciaTestCase(unittest.TestCase):
     """Casos de contrato; cada um falha de propósito até a INI-16."""
 
-    @xfail_ini16
     def test_semanal_byday_mo_we_fr_tres_semanas(self) -> None:
         ocs = expandir_fixture(
             "semanal_byday_mo_we_fr.ics",
@@ -86,7 +82,6 @@ class RecorrenciaTestCase(unittest.TestCase):
         ]
         self.assertEqual(locais(ocs), esperado)
 
-    @xfail_ini16
     def test_mensal_dia_31_pula_mes_sem_dia_31(self) -> None:
         ocs = expandir_fixture(
             "mensal_dia_31.ics",
@@ -108,7 +103,6 @@ class RecorrenciaTestCase(unittest.TestCase):
         self.assertTrue(all(dia.day == 31 for dia in datas))
         self.assertNotIn(2, [dia.month for dia in datas])
 
-    @xfail_ini16
     def test_anual_29_fevereiro_so_ano_bissexto(self) -> None:
         ocs = expandir_fixture(
             "anual_29_fevereiro.ics",
@@ -125,7 +119,6 @@ class RecorrenciaTestCase(unittest.TestCase):
             ],
         )
 
-    @xfail_ini16
     def test_count_inclui_a_primeira_ocorrencia(self) -> None:
         ocs = expandir_fixture(
             "diario_10_ocorrencias.ics",
@@ -137,7 +130,6 @@ class RecorrenciaTestCase(unittest.TestCase):
         ]
         self.assertEqual(locais(ocs), esperado)
 
-    @xfail_ini16
     def test_until_e_inclusivo(self) -> None:
         """RFC 5545 §3.3.10: UNTIL limita de forma inclusiva.
 
@@ -154,7 +146,6 @@ class RecorrenciaTestCase(unittest.TestCase):
         ]
         self.assertEqual(locais(ocs), esperado)
 
-    @xfail_ini16
     def test_until_com_z_compara_em_utc_num_evento_de_outro_fuso(self) -> None:
         """UNTIL 20260406T070000Z é 09:00 em Berlim (CEST) no dia 6; entra."""
         ocs = expandir_fixture(
@@ -179,7 +170,6 @@ class RecorrenciaTestCase(unittest.TestCase):
             ],
         )
 
-    @xfail_ini16
     def test_exdate_remove_ocorrencia_do_meio(self) -> None:
         ocs = expandir_fixture(
             "serie_semanal_com_exdate.ics",
@@ -199,7 +189,6 @@ class RecorrenciaTestCase(unittest.TestCase):
         )
         self.assertNotIn(datetime(2026, 2, 17).date(), [d.date() for d in datas])
 
-    @xfail_ini16
     def test_override_muda_hora_e_titulo_de_uma_ocorrencia(self) -> None:
         ocs = expandir_fixture(
             "serie_semanal_com_override.ics",
@@ -220,14 +209,19 @@ class RecorrenciaTestCase(unittest.TestCase):
             ],
         )
 
-    @unittest.skip(
-        "Conflito de contrato: INI-15 pede ocorrência CANCELLED visível; "
-        "INI-16 diz que RECURRENCE-ID com CANCELLED remove. Decisão pendente."
-    )
-    def test_override_cancelado_aparece_ou_e_removido(self) -> None:
-        """Não codificar uma das duas expectativas antes da decisão do Líder."""
+    def test_override_cancelado_e_removido_da_expansao(self) -> None:
+        """04 §4.3: ocorrência cancelada fica fora da listagem."""
+        ocs = expandir_fixture(
+            "serie_semanal_com_ocorrencia_cancelada.ics",
+            datetime(2026, 4, 1, tzinfo=UTC),
+            datetime(2026, 5, 1, tzinfo=UTC),
+        )
+        self.assertEqual(len(ocs), 2)
+        self.assertNotIn(
+            datetime(2026, 4, 13, 11, 0, tzinfo=SP),
+            [o.inicio.astimezone(SP) for o in ocs],
+        )
 
-    @xfail_ini16
     def test_dst_mantem_hora_local_e_muda_offset(self) -> None:
         ocs = expandir_fixture(
             "serie_semanal_europa_atravessa_dst.ics",
@@ -253,7 +247,6 @@ class RecorrenciaTestCase(unittest.TestCase):
             ],
         )
 
-    @xfail_ini16
     def test_interval_2_com_byday(self) -> None:
         ocs = expandir_fixture(
             "semanal_intervalo_2_byday.ics",
@@ -270,7 +263,6 @@ class RecorrenciaTestCase(unittest.TestCase):
         ]
         self.assertEqual(locais(ocs), esperado)
 
-    @xfail_ini16
     def test_serie_sem_fim_para_na_janela_de_90_dias(self) -> None:
         """04 §4.3: a janela limita a expansão e a resposta nunca trunca.
 
@@ -296,7 +288,6 @@ class RecorrenciaTestCase(unittest.TestCase):
             sorted({ocorrencia.inicio.astimezone(SP).date() for ocorrencia in ocs}),
         )
 
-    @xfail_ini16
     def test_bysetpos_fora_do_adr_004_e_recusado_com_422(self) -> None:
         from agenda.errors import AppError
         from agenda.recurrence import expandir

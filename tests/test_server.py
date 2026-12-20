@@ -83,9 +83,10 @@ class ServidorTestCase(unittest.TestCase):
         base = Path(self.tmp.name)
         self.settings = settings_de_teste(base / "data" / "agenda.db", base / "logs")
         self._migrar_banco()
+        self.token = self._emitir_token()
         self.router = build_router(self.settings)
         for metodo, padrao, handler in self.rotas_extra:
-            self.router.add(metodo, padrao, handler, scopes=("read",))  # type: ignore[arg-type]
+            self.router.add(metodo, padrao, handler, scopes=("events:*:read",))  # type: ignore[arg-type]
         self.servidor = create_server(self.settings, self.router)
         self.porta = self.servidor.server_address[1]
         self.thread = threading.Thread(target=self.servidor.serve_forever, daemon=True)
@@ -96,6 +97,26 @@ class ServidorTestCase(unittest.TestCase):
         conexao = connect(self.settings.db_path)
         try:
             init_db(conexao)
+        finally:
+            conexao.close()
+
+    def _emitir_token(self) -> str:
+        from agenda import tokens
+
+        conexao = connect(self.settings.db_path)
+        try:
+            return tokens.emitir(
+                conexao,
+                "teste",
+                (
+                    "events:pessoal:read",
+                    "events:pessoal:create",
+                    "events:pessoal:update",
+                    "reminders:lembretes:read",
+                    "reminders:lembretes:create",
+                    "reminders:lembretes:update",
+                ),
+            ).token
         finally:
             conexao.close()
 
@@ -112,9 +133,12 @@ class ServidorTestCase(unittest.TestCase):
         corpo: bytes | None = None,
         cabecalhos: dict[str, str] | None = None,
     ) -> tuple[int, dict, dict]:
+        cabecalhos = dict(cabecalhos or {})
+        if self.token and not any(k.lower() == "authorization" for k in cabecalhos):
+            cabecalhos["Authorization"] = f"Bearer {self.token}"
         conexao = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=10)
         try:
-            conexao.request(metodo, caminho, body=corpo, headers=cabecalhos or {})
+            conexao.request(metodo, caminho, body=corpo, headers=cabecalhos)
             resposta = conexao.getresponse()
             bruto = resposta.read()
             cabecalhos_resposta = {k.lower(): v for k, v in resposta.getheaders()}

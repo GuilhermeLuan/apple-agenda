@@ -335,7 +335,7 @@ class TestShard(RepoTestCase):
 
         ShardRepo.renovar_shard(self.conn, "p171-caldav.icloud.com", descoberto_em=TS)
         self.assertEqual(ShardRepo.get_shard(self.conn)["host"], "p171-caldav.icloud.com")
-        self.assertEqual(ShardRepo.get_host_valido(self.conn), "p171-caldav.icloud.com")
+        self.assertEqual(ShardRepo.get_host_valido(self.conn, agora=de_ts(TS)), "p171-caldav.icloud.com")
 
     def test_renovar_de_novo_faz_upsert(self) -> None:
         ShardRepo.renovar_shard(self.conn, "p171.example", descoberto_em=TS)

@@ -10,13 +10,23 @@ máquina alcança a API.
 
 ## Antes de começar
 
+**Decisão DS1 registrada (2026-12-19):** o serviço roda com usuário dedicado
+`agenda`, sem shell. No container esse usuário é o uid/gid `10001`; no host,
+os diretórios de dados/log são do `10001` e o serviço nunca roda como
+`openbot`. Em instalação sem Docker, crie o usuário de sistema `agenda`
+(`useradd --system --no-create-home --shell /usr/sbin/nologin agenda`) e rode
+o processo como ele.
+
 Nada aqui pede Docker instalado, mas os comandos abaixo pressupõem um host com
 Docker e o plugin `docker compose`. O que precisa existir:
 
 ```bash
 sudo mkdir -p /etc/apple-agenda && sudo chown root:root /etc/apple-agenda
+sudo chmod 700 /etc/apple-agenda
 sudo install -m 600 /dev/null /etc/apple-agenda/apple-agenda.env
 sudo $EDITOR /etc/apple-agenda/apple-agenda.env   # APPLE_ID e APPLE_APP_PASSWORD
+# chave de backup cifrado (DS5), 600, fora do backup
+sudo sh -c 'openssl rand -out /etc/apple-agenda/backup.key 32 && chmod 600 /etc/apple-agenda/backup.key'
 mkdir -p data logs && sudo chown -R 10001:10001 data logs
 ```
 
@@ -64,9 +74,11 @@ curl -s http://127.0.0.1:8787/v1/health
 
 O healthcheck do compose abre um socket TCP na porta 8787 a cada 30s, com
 `start_period` de 10s e 3 tentativas, então leva perto de 1 minuto para o
-`ps` sair de `starting` para `healthy`. O `/v1/health` confere o banco de
-verdade e responde `200` com `status: ok`; credencial Apple e CalDAV aparecem
-como `unknown` até a verificação ativa (F10) existir.
+`ps` sair de `starting` para `healthy`. O `/v1/health` exige token válido,
+confere o banco de verdade e responde com o último resultado em cache; a
+verificação ativa da credencial/CalDAV roda a cada 5 min em thread própria
+(ou manualmente por `python -m agenda.cli.healthcheck`). Antes da primeira
+verificação, credencial e CalDAV aparecem como `unknown`.
 
 Operações do dia a dia:
 
@@ -125,8 +137,10 @@ Quando a senha de app vazar, expirar ou for revogada:
    docker compose logs --since 5m api | grep -i "CREDENCIAL_APPLE_INVALIDA"
    ```
 
-   O `/v1/health` não testa a Apple nesta versão. A prova real é uma leitura
-   (`GET /v1/calendars`) com token válido: se passar, a credencial nova vale.
+   O `/v1/health` não chama a Apple na hora; ele mostra o último resultado da
+   verificação ativa (5 min) ou do CLI `python -m agenda.cli.healthcheck`. A
+   prova imediata é uma leitura (`GET /v1/calendars`) com token válido: se
+   passar, a credencial nova vale.
 
 5. Revogar a senha antiga em `appleid.apple.com`.
 
@@ -200,7 +214,11 @@ Nesse caso a saída é restaurar o backup feito antes da atualização, seção 
 Para voltar à versão fixa do compose, rode `docker compose up -d --force-recreate`
 sem a variável.
 
-## 6. Banco e backup
+## 6. Banco e backup (DS5: cifrado)
+
+**Decisão DS5 registrada (2026-12-19):** o backup é **cifrado** com chave
+guardada fora do backup, em `/etc/apple-agenda/backup.key` modo `600`. Nunca
+copie a chave junto do arquivo `.enc` nem a coloque em mídia/nuvem sem cifra.
 
 O banco é um SQLite só, em `./data/agenda.db` no host
 (`/var/lib/apple-agenda/agenda.db` no container). Ao lado ficam `agenda.db-wal`
@@ -209,48 +227,39 @@ e a auditoria de escritas.
 
 Por que não copiar com `cp`: com WAL, parte das transações está no arquivo
 `-wal`, então `cp agenda.db` pode sair sem os últimos commits ou com estado
-inconsistente. O caminho certo é `agenda.storage.db.backup`, que usa
-`Connection.backup()` e confere o resultado com `PRAGMA quick_check`.
+inconsistente. O caminho certo é o CLI abaixo, que usa `Connection.backup()`,
+confere `PRAGMA quick_check` e cifra com `openssl enc` (AES-256-CBC + PBKDF2).
+O arquivo decifrado temporário é removido ao final.
 
 Backup com o serviço parado:
 
 ```bash
 docker compose stop api
-
-docker compose run --rm api python -c "
-from agenda.storage.db import connect, backup
-c = connect('/var/lib/apple-agenda/agenda.db')
-backup(c, '/var/lib/apple-agenda/backup-2026-12-11.db')
-c.close()
-"
-
+docker compose run --rm api python -m agenda.cli.backup criar \
+  --db /var/lib/apple-agenda/agenda.db \
+  --destino /var/lib/apple-agenda/backup-2026-12-19.db.enc \
+  --chave /etc/apple-agenda/backup.key
 docker compose start api
-chmod 600 data/backup-2026-12-11.db
 ```
 
-`backup()` recusa sobrescrever destino existente e apaga o arquivo se o
-`quick_check` falhar; nesse caso o backup não presta e o serviço não deve
-voltar antes de investigar o banco.
-
-Restaurar:
+Restaurar (o destino não pode existir; guarde o banco quebrado antes):
 
 ```bash
 docker compose stop api
 mv data/agenda.db data/agenda.db.quebrado
-mv data/backup-2026-12-11.db data/agenda.db
 rm -f data/agenda.db-wal data/agenda.db-shm
-chmod 600 data/agenda.db
+docker compose run --rm api python -m agenda.cli.backup restaurar \
+  --origem /var/lib/apple-agenda/backup-2026-12-19.db.enc \
+  --destino /var/lib/apple-agenda/agenda.db \
+  --chave /etc/apple-agenda/backup.key
 docker compose start api
 curl -s http://127.0.0.1:8787/v1/health
 ```
 
-O arquivo `.quebrado` fica guardado até a restauração ser confirmada. O backup
-contém auditoria com dado pessoal, então merece o mesmo 600 do banco.
-
-> **Pendente (DS5, decisão do usuário):** a política de backup ainda não foi
-> escolhida: cifrar o arquivo ou excluir a auditoria dele. Até a decisão, vale
-> tratar todo backup como 600 e não copiá-lo para pasta compartilhada, mídia
-> externa ou nuvem sem cifra.
+`criar`/`restaurar` recusam sobrescrever destino existente e recusam chave com
+permissão mais larga que `600`. A restauração foi testada em 2026-12-19 por
+`tests/test_backup_crypto.py` (quick_check, dados e modo 600; arquivo cifrado
+sem cabeçalho SQLite nem dado pessoal em claro).
 
 ## 7. Quando algo dá errado
 
@@ -270,9 +279,10 @@ e `docker compose ps`.
 | `401 TOKEN_INVALIDO` em agente que funcionava | Token revogado, expirado ou banco restaurado de antes da emissão | `listar` na seção 4, conferir `revogado_em` e `expira_em`, emitir um novo se preciso |
 | `down` e o container não volta no boot do host | Alguém rodou `stop`/`down`, ou a política `restart` foi alterada | `docker compose up -d`, depois conferir `restart: unless-stopped` no compose |
 
-## Pendências de decisão
+## Decisões de operação
 
-- **DS1, usuário Unix:** hoje o serviço roda como uid 10001 no container.
-  Falta o usuário dedicado no host e o aceite do risco A14 se algo rodar como
-  `openbot`. Decisão do usuário.
-- **DS5, backup:** cifrar ou excluir a auditoria do backup. Decisão do usuário.
+- **DS1, usuário Unix:** decidido em 2026-12-19 — usuário dedicado `agenda`
+  (uid/gid `10001` no container), nunca `openbot`. Falta apenas criar o
+  usuário/donos no servidor no momento do deploy.
+- **DS5, backup:** decidido em 2026-12-19 — backup cifrado com chave 600 fora
+  do arquivo de backup; restauração automatizada coberta por teste.

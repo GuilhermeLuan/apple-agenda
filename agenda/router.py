@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import unquote
 
@@ -16,7 +16,7 @@ ROTAS_SEM_ESCOPO = frozenset({"/v1/health"})
 _PARAM = re.compile(r"^[a-z_][a-z0-9_]{0,31}$")
 
 
-@dataclass(frozen=True)
+@dataclass
 class RequestContext:
     method: str
     path: str
@@ -26,6 +26,9 @@ class RequestContext:
     request_id: str
     token: TokenInfo | None
     settings: Settings
+    response_headers: dict[str, str] = field(default_factory=dict)
+    response_meta: dict[str, Any] | None = None
+    limiter: Any = None
 
 
 Handler = Callable[[RequestContext, dict[str, str]], tuple[int, Any]]
@@ -107,6 +110,14 @@ class Router:
             if (rota.regex or _compilar(rota.pattern)).match(path):
                 return True
         return False
+
+    def metodos(self, path: str) -> tuple[str, ...]:
+        """Métodos registrados para o caminho (para o header Allow do 405)."""
+        return tuple(
+            rota.method
+            for rota in self._rotas
+            if (rota.regex or _compilar(rota.pattern)).match(path)
+        )
 
     def routes(self) -> tuple[Route, ...]:
         return tuple(self._rotas)
