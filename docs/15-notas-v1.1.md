@@ -9,7 +9,7 @@ escrita da agenda e facilita a operação sem abrir mão do modelo de escopo.
 |---|---|
 | **F5** editar/mover evento | `PATCH /v1/events/{id}` com campos parciais, `If-Match` obrigatório (`428` sem cabeçalho, `412` com ETag vencido), preservação de propriedades desconhecidas, bloqueio de convidados/anexo (`409 EDICAO_BLOQUEADA`), escopo `occurrence`/`series` para recorrentes, auditoria com antes/depois e `SEQUENCE`/`LAST-MODIFIED` atualizados. |
 | **F6** apagar evento | `DELETE /v1/events/{id}` **desligado por padrão** (`AGENDA_ALLOW_DELETE=false`), escopo `delete` separado + `read`, `If-Match`, confirmação `confirm_uid` no corpo (`400 CONFIRMACAO_OBRIGATORIA`), `scope=occurrence|series` em recorrente, limite próprio de 10/min (burst 2), audit com snapshot completo do removido; ocorrência apagada via `EXDATE`/remoção de override, sem lote (`405`). |
-| Aliases configuráveis | `AGENDA_ALIAS_<ALIAS>` mapeia o alias canônico para o nome exibido no iCloud; ex.: `AGENDA_ALIAS_LEMBRETES="Lembretes ⚠️"` faz `reminders:lembretes:*` funcionar sem renomear a lista. O alias usado nos escopos continua canônico. |
+| Aliases configuráveis | `AGENDA_ALIAS_<ALIAS>` mapeia o alias canônico para o nome exibido no iCloud; ex.: `AGENDA_ALIAS_LEMBRETES="Lista de Casa"` faz `reminders:lembretes:*` funcionar sem renomear a lista. O alias usado nos escopos continua canônico. |
 | Presets no CLI de token | `python -m agenda.cli.tokens emitir --preset leitura|escrita|exclusao --alias <alias>` ou `--todos`; expande em escopos concretos (`read`, `create`, `update`, `delete`), sem `*` armazenado. `--escopo` continua disponível. |
 
 ## Banco e contrato

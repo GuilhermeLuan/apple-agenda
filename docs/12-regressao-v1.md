@@ -75,12 +75,13 @@ Resultados observados na API (`v1.0.0`, shard `p171-caldav.icloud.com`):
 | F3 | Leitura de volta e listagem do evento de teste | 200; título confere e id aparece na janela |
 | F11 | `GET /v1/audit` com token de operador | 200; `event.create` `success` encontrado |
 | F4/F6 | Limpeza: `DELETE` CalDAV direto com `If-Match`, depois sync | removido; `ausente_no_propfind=true`; GET posterior 404 `EVENTO_NAO_ENCONTRADO` |
-| F8 | `GET /v1/reminders` | 200, porém `count=0`: a lista real chama-se `Lembretes ⚠️` e não casa com o alias fixo `lembretes` |
+| F8 | `GET /v1/reminders` | 200, porém `count=0`: na rodada a lista aparecia como `Lembretes ⚠️` e não casava com o alias fixo `lembretes` (verificação posterior do usuário em 2026-12-20: a lista está como `Lembretes`, que casa com o padrão) |
 
-Pendências da rodada real: a lista `Lembretes ⚠️` já pode ser mapeada para o
-alias canônico `lembretes` pela configuração `AGENDA_ALIAS_LEMBRETES` (v1.1,
-`docs/09-operacao.md`), sem renomear a lista no iCloud; F7/F8/F9 reais ainda
-precisam de uma rodada com esse mapeamento aplicado. O evento de teste foi
+Pendências da rodada real: se a lista aparecer com outro nome exibido, ela
+pode ser mapeada para o alias canônico `lembretes` por
+`AGENDA_ALIAS_LEMBRETES` (v1.1, `docs/09-operacao.md`) sem renomear a lista no
+iCloud; com o nome atual `Lembretes` o alias padrão já casa. F7/F8/F9 reais
+ainda precisam de uma rodada após atualizar o cache com `GET /v1/calendars`. O evento de teste foi
 removido por `DELETE` CalDAV direto, fora da API, porque na ocasião F6 ainda
 não estava no código; na v1.1 a exclusão pela API fica coberta por
 `tests/test_http_v11.py` e desligada por padrão.

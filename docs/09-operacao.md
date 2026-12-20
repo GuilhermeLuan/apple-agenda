@@ -80,19 +80,21 @@ alias e pode ser trocado no Environment do Komodo, em
 `AGENDA_ALIAS_<ALIAS>` (comparação sem diferenciar acento, caixa ou espaços):
 
 ```text
-AGENDA_ALIAS_LEMBRETES=Lembretes ⚠️
+# exemplo: só defina se o nome exibido no iCloud for diferente do padrão
+AGENDA_ALIAS_LEMBRETES=Lista de Casa
 AGENDA_ALIAS_PESSOAL=Pessoal
 AGENDA_ALIAS_TRABALHO=Trabalho
 AGENDA_ALIAS_FACULDADE=Faculdade
 AGENDA_ALIAS_ESTUDOS=Estudos
 ```
 
-Assim a lista real `Lembretes ⚠️` funciona com o escopo
-`reminders:lembretes:*` sem renomear a lista no iCloud. Depois de trocar o
-mapeamento, reinicie a stack e chame `GET /v1/calendars` uma vez com um token
-que tenha leitura para atualizar o cache de nomes; se o valor estiver vazio,
-duplicado ou apontar dois aliases para o mesmo calendário, o boot falha
-fechado com `configuração inválida`.
+Assim uma lista chamada, por exemplo, `Lista de Casa` funciona com o escopo
+`reminders:lembretes:*` sem renomear a lista no iCloud; com o nome padrão
+`Lembretes` não é necessário definir nada. Depois de trocar o mapeamento,
+reinicie a stack e chame `GET /v1/calendars` uma vez com um token que tenha
+leitura para atualizar o cache de nomes; se o valor estiver vazio, duplicado ou
+apontar dois aliases para o mesmo calendário, o boot falha fechado com
+`configuração inválida`.
 
 Confira depois de subir:
 
@@ -354,7 +356,7 @@ e `docker compose ps`.
 | `exited (1)` com `não foi possível abrir o socket` ou `address already in use` | Outra coisa ocupando a 8787 | `ss -ltnp \| grep 8787`, parar o outro processo ou serviço, subir de novo |
 | Arquivo de ambiente com permissão errada (`644` ou dono errado) | Cópia sem `chmod`, edição como outro usuário | `chmod 600` e dono `root:root`. A versão atual não recusa o boot por permissão, então esse check é manual: `stat -c '%a %U:%G' /etc/apple-agenda/apple-agenda.env` tem que dar `600 root:root` |
 | `401 TOKEN_INVALIDO` em agente que funcionava | Token revogado, expirado ou banco restaurado de antes da emissão | `listar` na seção 4, conferir `revogado_em` e `expira_em`, emitir um novo se preciso |
-| Calendário/lista não aparece em `/v1/calendars` ou lembretes vêm `count=0` | Nome exibido no iCloud diferente do alvo do alias (ex.: `Lembretes ⚠️` vs `Lembretes`) | Conferir `AGENDA_ALIAS_<ALIAS>` no Environment, reiniciar e chamar `GET /v1/calendars`; nomes duplicados/vazios falham no boot |
+| Calendário/lista não aparece em `/v1/calendars` ou lembretes vêm `count=0` | Nome exibido no iCloud diferente do alvo do alias (ex.: `Lista de Casa` vs `Lembretes`) | Conferir `AGENDA_ALIAS_<ALIAS>` no Environment, reiniciar e chamar `GET /v1/calendars`; nomes duplicados/vazios falham no boot |
 | `DELETE /v1/events/{id}` responde 403 mesmo com token de exclusão | `AGENDA_ALLOW_DELETE` está `false` (padrão) | Decidir DS4 e ligar `AGENDA_ALLOW_DELETE=true` no Environment com token dedicado; sem isso F6 fica desligada |
 | `PATCH`/`DELETE` retorna 428 ou 412 | Falta `If-Match` ou a revision lida está vencida | Ler o evento de novo e enviar a `revision` atual em `If-Match`; o servidor não sobrescreve dado alheio |
 | `down` e o container não volta no boot do host | Alguém rodou `stop`/`down`, ou a política `restart` foi alterada | `docker compose up -d`, depois conferir `restart: unless-stopped` no compose |

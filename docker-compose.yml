@@ -47,7 +47,7 @@ services:
       AGENDA_ENV_FILE: ""
       TZ: America/Sao_Paulo
       # Opcionais (defina no Environment do Komodo quando precisar):
-      #   AGENDA_ALIAS_LEMBRETES="Lembretes ⚠️"  (nome exibido no iCloud)
+      #   AGENDA_ALIAS_LEMBRETES="Lista de Casa"  (nome exibido no iCloud)
       #   AGENDA_ALLOW_DELETE=false              (F6 fica desligado por padrão)
 
     volumes:
