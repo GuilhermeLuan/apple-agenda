@@ -21,6 +21,12 @@ AMBIENTE_BASE = {
 }
 
 
+def _escrever(arquivo: Path, texto: str, **kw) -> None:
+    """Cria o .env em modo 600, como o `segredo.py` exige (o umask padrão dá 644)."""
+    arquivo.write_text(texto, **kw)
+    arquivo.chmod(0o600)
+
+
 class LoadSettingsTeste(unittest.TestCase):
     def setUp(self) -> None:
         self.pasta = Path(tempfile.mkdtemp(prefix="agenda-cfg-"))
@@ -56,7 +62,7 @@ class LoadSettingsTeste(unittest.TestCase):
 
     def test_le_arquivo_com_comentario_e_aspas(self) -> None:
         arquivo = self.pasta / "teste.env"
-        arquivo.write_text(
+        _escrever(arquivo, 
             "# comentário\n"
             "APPLE_ID=arquivo@exemplo.com\n"
             'APPLE_APP_PASSWORD="senha com espaço"\n'
@@ -72,7 +78,7 @@ class LoadSettingsTeste(unittest.TestCase):
 
     def test_ambiente_do_processo_vence_o_arquivo(self) -> None:
         arquivo = self.pasta / "teste.env"
-        arquivo.write_text("APPLE_ID=do-arquivo\nAPPLE_APP_PASSWORD=x\nAGENDA_PORT=9000\n", encoding="utf-8")
+        _escrever(arquivo, "APPLE_ID=do-arquivo\nAPPLE_APP_PASSWORD=x\nAGENDA_PORT=9000\n", encoding="utf-8")
         os.environ["AGENDA_PORT"] = "9111"
         cfg = load_settings(env_file=arquivo)
         self.assertEqual(cfg.port, 9111)
@@ -136,7 +142,7 @@ class LoadSettingsTeste(unittest.TestCase):
 
     def test_env_file_indicado_e_lido(self) -> None:
         arquivo = self.pasta / "real.env"
-        arquivo.write_text("AGENDA_PORT=9911\nAGENDA_LOG_LEVEL=WARNING\n", encoding="utf-8")
+        _escrever(arquivo, "AGENDA_PORT=9911\nAGENDA_LOG_LEVEL=WARNING\n", encoding="utf-8")
         os.environ.update(AMBIENTE_BASE)
         os.environ["AGENDA_ENV_FILE"] = str(arquivo)
         cfg = load_settings()
@@ -145,7 +151,7 @@ class LoadSettingsTeste(unittest.TestCase):
 
     def test_linha_sem_igual_falha(self) -> None:
         arquivo = self.pasta / "quebrado.env"
-        arquivo.write_text("APPLE_ID=x\nlinha sem igual\n", encoding="utf-8")
+        _escrever(arquivo, "APPLE_ID=x\nlinha sem igual\n", encoding="utf-8")
         with self.assertRaises(ConfigError):
             load_settings(env_file=arquivo)
 
