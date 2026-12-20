@@ -63,3 +63,9 @@ log.
 
 A aprovação final do usuário (`INI-41`) deve ser registrada antes de declarar
 a versão em produção.
+
+> **Atualização (2026-12-20):** a v1.0.0 foi publicada no GHCR e está rodando
+> no `init01` via Komodo, com OpenBot já acessando a API. A evolução para v1.1
+> (F5/F6, aliases configuráveis e presets no CLI) está em
+> [docs/15-notas-v1.1.md](15-notas-v1.1.md) e a operação atual em
+> [docs/09-operacao.md](09-operacao.md).

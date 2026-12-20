@@ -13,6 +13,7 @@ depois.
 | Arquivo | Dono | Issue |
 |---|---|---|
 | `agenda/config.py` | Back | INI-9 |
+| `agenda/aliases.py` | Back | INI-13 / aliases configuráveis (v1.1) |
 | `agenda/errors.py` | Back | INI-9 |
 | `agenda/envelope.py` | Back | INI-9 |
 | `agenda/router.py` | Back | INI-9 |
@@ -39,16 +40,23 @@ class Settings:
     host: str                 # padrão "127.0.0.1"
     port: int                 # padrão 8787
     db_path: Path             # ./data/agenda.db
-    logs_dir: Path            # logs/
+    logs_dir: Path             # logs/
     apple_username: str
     apple_app_password: str   # segredo: nunca em log, nunca em repr
     fuso_padrao: str          # "America/Sao_Paulo"
     janela_max_dias: int      # 90
-    allow_delete: bool        # False
+    allow_delete: bool        # False (AGENDA_ALLOW_DELETE; F6 desligada por padrão)
     log_level: str            # "INFO"
+    aliases: dict[str, str]   # alias canônico -> nome exibido; defaults ALIASES_PADRAO
+                              # AGENDA_ALIAS_<ALIAS>; vazio/duplicado falha no boot
 
 def load_settings(env_file: Path | None = None) -> Settings: ...
 ```
+
+`aliases` não muda os nomes canônicos usados em escopos (`pessoal`,
+`trabalho`, `faculdade`, `estudos`, `lembretes`): só aponta cada alias para o
+nome exibido do calendário/lista no iCloud. `alias_do_calendario(linha,
+aliases=None)` aceita o mapa; sem ele vale `ALIASES_PADRAO`.
 
 `Settings.__repr__` deve esconder a senha. Variável ausente ou inválida gera
 `ConfigError` no boot, nunca valor silencioso.
@@ -199,6 +207,11 @@ def revogar(conn, token_id: str) -> bool: ...
 Escopo no formato `<recurso>:<alias>:<ação>`, com `audit:read` para operador.
 Comparação de hash em tempo constante (`hmac.compare_digest`).
 
+`preset(nome, aliases)`, `preset_leitura`, `preset_escrita` e `preset_exclusao`
+existem em `agenda.tokens` e expandem presets em escopos concretos; o CLI
+`emitir` aceita `--preset leitura|escrita|exclusao` com `--alias <alias>` ou
+`--todos`, além de `--escopo`. Não existe `*` armazenado no token.
+
 ## 8. `agenda.storage.repo`
 
 Repositórios finos, sem regra de negócio: `CalendarsRepo`, `ResourcesRepo`,
@@ -219,8 +232,29 @@ def parse_evento(raw: bytes, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> Even
     """Atalho para recurso de um VEVENT só: devolve o mestre.
     Recurso com mais de um VEVENT exige `parse_eventos`."""
 
-def gerar_evento(evento: EventoICS, *, fuso: str | tzinfo | None = FUSO_PADRAO) -> bytes: ...
+def gerar_evento(evento: EventoICS, *, fuso: str | tzinfo | None = FUSO_PADRAO,
+                 agora: datetime | None = None) -> bytes: ...
+
+def propriedades_do_componente(raw: bytes, *, uid: str,
+                               recurrence_id: date | datetime | None = None,
+                               nomes: Iterable[str],
+                               fuso: str | tzinfo | None = FUSO_PADRAO) -> set[str]: ...
+
+def adicionar_override(raw: bytes, mestre: EventoICS, override: EventoICS, *,
+                       fuso: str | tzinfo | None = FUSO_PADRAO,
+                       agora: datetime | None = None) -> bytes: ...
+
+def excluir_ocorrencia(raw: bytes, mestre: EventoICS,
+                       recurrence_id: date | datetime, *,
+                       fuso: str | tzinfo | None = FUSO_PADRAO,
+                       agora: datetime | None = None) -> bytes: ...
 ```
+
+`gerar_evento` sobe `SEQUENCE` e grava `LAST-MODIFIED` quando o conteúdo muda,
+preservando os demais VEVENT do recurso (mestre + overrides) e propriedades
+desconhecidas. `adicionar_override` cria o VEVENT com `RECURRENCE-ID` sem
+tocar no mestre; `excluir_ocorrencia` remove o override daquela ocorrência e
+acrescenta `EXDATE` no mestre.
 
 Regra dura: **um recurso CalDAV pode conter vários VEVENT** — o mestre e os
 overrides de série, cada um com `RECURRENCE-ID`. Ler só o primeiro componente

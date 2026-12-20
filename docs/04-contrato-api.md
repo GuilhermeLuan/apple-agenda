@@ -65,7 +65,7 @@ Formato: `<recurso>:<alias>:<ação>` (fonte: `02-seguranca.md` §3.2).
 | Parte | Valores |
 |---|---|
 | Recurso | `events`, `reminders` |
-| Alias | `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes` |
+| Alias | `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes` (canônicos; o nome exibido no iCloud é configurado por `AGENDA_ALIAS_<ALIAS>`) |
 | Ação | `read`, `create`, `update`, `delete` |
 
 Escopo separado: `audit:read`, só para token de operador.
@@ -82,8 +82,10 @@ Escopo separado: `audit:read`, só para token de operador.
 
 Regras: default deny, sem `*`; presets de leitura (todos os `read`), escrita
 (`read` + `create` + `update`, **sem** `delete`) e exclusão (`delete` **e** `read`,
-porque apagar exige ETag). Ação sem escopo, ou alias fora do escopo, recebe 403;
-alias inexistente recebe 404. Nome do agente na auditoria vem do token, nunca do corpo.
+porque apagar exige ETag). O CLI expande `--preset`/`--todos` em escopos
+concretos; não há curinga armazenado. Ação sem escopo, ou alias fora do escopo,
+recebe 403; alias inexistente recebe 404. Nome do agente na auditoria vem do
+token, nunca do corpo.
 
 ## 3. Rotas
 
