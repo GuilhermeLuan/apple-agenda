@@ -230,13 +230,14 @@ class AgendaHandler(BaseHTTPRequestHandler):
             raise _rota_inexistente()
 
         corpo = self._ler_corpo(metodo)
-        if metodo not in ("GET", "POST"):
+        if metodo not in ("GET", "POST", "PATCH", "DELETE"):
             erro = MetodoNaoPermitido()
             erros = self.server.router.metodos(caminho)
             if erros:
                 erro.headers["Allow"] = ", ".join(erros)
             raise erro
 
+        headers = {chave.lower(): valor for chave, valor in self.headers.items()}
         achado = self.server.router.match(metodo, caminho)
         if achado is None:
             if self.server.router.has_path(caminho):
@@ -248,8 +249,9 @@ class AgendaHandler(BaseHTTPRequestHandler):
             raise _rota_inexistente()
         rota, params = achado
 
-        headers = {chave.lower(): valor for chave, valor in self.headers.items()}
-        if metodo == "POST":
+        if metodo in ("POST", "PATCH", "DELETE") and (
+            metodo == "POST" or corpo or "content-type" in headers
+        ):
             tipo = headers.get("content-type", "")
             if tipo.split(";", 1)[0].strip().lower() != "application/json":
                 raise TipoConteudoInvalido()
@@ -359,6 +361,8 @@ class AgendaHandler(BaseHTTPRequestHandler):
             categoria = "health"
         elif caminho == "/v1/audit":
             categoria = "audit"
+        elif metodo == "DELETE" and caminho.startswith("/v1/events/"):
+            categoria = "delete"
         elif metodo == "GET":
             categoria = "read"
         else:

@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, time as _time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -23,9 +24,13 @@ from agenda.caldav import (
     ConfirmacaoPendente,
     PrecondicaoFalhou,
 )
+from agenda.config import ALIASES_EVENTOS
 from agenda.errors import (
     CALENDARIO_NAO_ENCONTRADO,
+    CONFIRMACAO_OBRIGATORIA,
     ERRO_INTERNO,
+    ESCOPO_INSUFICIENTE,
+    ESCOPO_OCORRENCIA_OBRIGATORIO,
     EVENTO_NAO_ENCONTRADO,
     FUSO_INVALIDO,
     JANELA_EXCEDIDA,
@@ -36,12 +41,21 @@ from agenda.errors import (
     RRULE_NAO_SUPORTADA,
     VALIDACAO_FALHOU,
     AppError,
+    EdicaoBloqueada,
     Forbidden,
     NotFound,
+    PrecondicaoNecessaria,
     ValidationError,
 )
 from agenda.handlers.calendars import SCOPES as SCOPES_READ
-from agenda.ics import EventoICS, gerar_evento, parse_eventos
+from agenda.ics import (
+    EventoICS,
+    adicionar_override,
+    excluir_ocorrencia,
+    gerar_evento,
+    parse_eventos,
+    propriedades_do_componente,
+)
 from agenda.recurrence import (
     Ocorrencia,
     RruleNaoSuportada,
@@ -51,6 +65,7 @@ from agenda.recurrence import (
 from agenda.router import RequestContext
 from agenda.services import (
     abrir_auditoria_escrita,
+    atualizar_carimbo_calendario,
     calendarios_permitidos,
     consumir_limite,
     duracao_ms_desde,
@@ -100,18 +115,17 @@ MAX_BYTES = 1024 * 1024
 _DATA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SUFIXO = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z)?$")
 
-SCOPES_CREATE = (
-    "events:pessoal:create",
-    "events:trabalho:create",
-    "events:faculdade:create",
-    "events:estudos:create",
-)
+SCOPES_CREATE = tuple(f"events:{alias}:create" for alias in ALIASES_EVENTOS)
+SCOPES_UPDATE = tuple(f"events:{alias}:update" for alias in ALIASES_EVENTOS)
+SCOPES_DELETE = tuple(f"events:{alias}:delete" for alias in ALIASES_EVENTOS)
 
 
 def registrar(router) -> None:
     router.add("GET", "/v1/events", listar, scopes=SCOPES_READ)
     router.add("GET", "/v1/events/{id}", obter, scopes=SCOPES_READ)
     router.add("POST", "/v1/events", criar, scopes=SCOPES_CREATE)
+    router.add("PATCH", "/v1/events/{id}", atualizar, scopes=SCOPES_UPDATE)
+    router.add("DELETE", "/v1/events/{id}", apagar, scopes=SCOPES_DELETE)
 
 
 # --- serialização --------------------------------------------------------
@@ -187,7 +201,7 @@ def listar(ctx: RequestContext, _params: dict[str, str]) -> tuple[int, Any]:
             if not isinstance(calendar_id, str) or not calendar_id:
                 raise AppError(REQUISICAO_INVALIDA)
             linha = resolver_calendario(conn, ctx.settings, calendar_id, "calendar")
-            alias = alias_do_calendario(linha)
+            alias = alias_do_calendario(linha, ctx.settings.aliases)
             if alias is None:
                 raise Forbidden()
             exigir_escopo(ctx, "events", alias, "read")
@@ -339,10 +353,7 @@ def _item_ocorrencia(
 
 
 # --- GET /v1/events/{id} -------------------------------------------------
-def obter(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
-    q = query_permitida(ctx, ("tz",))
-    tz_nome, fuso = validar_tz(q.get("tz"), ctx.settings.fuso_padrao)
-    pedido = params.get("id", "")
+def _validar_id_evento(pedido: str) -> tuple[str, date | datetime | None]:
     if not pedido or "/" in pedido or "\\" in pedido or any(ord(c) < 32 for c in pedido):
         raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
     if not pedido.startswith("evt_"):
@@ -351,15 +362,24 @@ def obter(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
             details={"campos": [{"campo": "id", "motivo": "formato inválido"}]},
         )
     mestre_id = pedido
-    sufixo = None
+    alvo: date | datetime | None = None
     if len(pedido) > 28 and pedido[28] == "_":
-        mestre_id = pedido[:28]
         sufixo = pedido[29:]
         if not _SUFIXO.match(sufixo):
             raise ValidationError(
                 VALIDACAO_FALHOU,
                 details={"campos": [{"campo": "id", "motivo": "formato inválido"}]},
             )
+        mestre_id = pedido[:28]
+        alvo = _ler_sufixo(sufixo)
+    return mestre_id, alvo
+
+
+def obter(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
+    q = query_permitida(ctx, ("tz",))
+    tz_nome, fuso = validar_tz(q.get("tz"), ctx.settings.fuso_padrao)
+    pedido = params.get("id", "")
+    mestre_id, alvo = _validar_id_evento(pedido)
 
     conn = connect(ctx.settings.db_path)
     try:
@@ -374,7 +394,11 @@ def obter(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
         if recurso is None or recurso["kind"] != "VEVENT":
             raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
         calendario = CalendarsRepo.get_calendar(conn, recurso["calendar_id"])
-        alias = alias_do_calendario(calendario) if calendario is not None else None
+        alias = (
+            alias_do_calendario(calendario, ctx.settings.aliases)
+            if calendario is not None
+            else None
+        )
         if (
             calendario is None
             or alias is None
@@ -392,8 +416,7 @@ def obter(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
         if mestre is None:
             raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
 
-        if sufixo is not None:
-            alvo = _ler_sufixo(sufixo)
+        if alvo is not None:
             return 200, _item_por_ocorrencia(
                 eventos, mestre, recurso, calendario, alvo, tz_nome, fuso, pedido
             )
@@ -584,7 +607,7 @@ def _criar_operacao(
     rrule_original = rrule
 
     calendario = resolver_calendario(conn, ctx.settings, calendar_id, "calendar")
-    alias = alias_do_calendario(calendario)
+    alias = alias_do_calendario(calendario, ctx.settings.aliases)
     if alias is None:
         raise Forbidden()
     exigir_escopo(ctx, "events", alias, "create")
@@ -860,3 +883,1004 @@ def _item_mestre_conferido(
         "revision": etag,
         "updated_at": updated_at,
     }
+
+
+# --- PATCH /v1/events/{id} (F5) e DELETE /v1/events/{id} (F6) -------------
+_CAMPOS_PATCH = (
+    "title",
+    "start",
+    "end",
+    "timezone",
+    "all_day",
+    "location",
+    "notes",
+    "recurrence",
+)
+_IMUTAVEIS_PATCH = ("uid", "calendar_id")
+_PROPS_BLOQUEIO = ("ATTENDEE", "ORGANIZER", "ATTACH")
+
+
+def _if_match_obrigatorio(ctx: RequestContext) -> str:
+    valor = ctx.headers.get("if-match")
+    if valor is None or not str(valor).strip():
+        raise PrecondicaoNecessaria()
+    return str(valor).strip()
+
+
+def _verificar_if_match(recurso: sqlite3.Row, if_match: str) -> None:
+    etag = recurso["etag"]
+    if etag is None or if_match != str(etag):
+        raise AppError(PRECONDICAO_FALHOU, details={"motivo": "etag"})
+
+
+def _carregar_recurso_evento(
+    conn: sqlite3.Connection,
+    ctx: RequestContext,
+    pedido: str,
+    acao: str,
+) -> tuple[str, date | datetime | None, sqlite3.Row, sqlite3.Row, str, list[EventoICS]]:
+    mestre_id, alvo = _validar_id_evento(pedido)
+    selecionados = calendarios_permitidos(conn, ctx.settings, ctx, "events", acao)
+    recurso = ResourcesRepo.get_resource_por_id(conn, mestre_id)
+    if recurso is None or recurso["kind"] != "VEVENT":
+        for linha, _alias in selecionados:
+            garantir_cache_calendario(conn, ctx.settings, linha)
+        recurso = ResourcesRepo.get_resource_por_id(conn, mestre_id)
+    if recurso is None or recurso["kind"] != "VEVENT":
+        raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+    calendario = CalendarsRepo.get_calendar(conn, recurso["calendar_id"])
+    alias = (
+        alias_do_calendario(calendario, ctx.settings.aliases)
+        if calendario is not None
+        else None
+    )
+    if (
+        calendario is None
+        or alias is None
+        or not token_tem_escopo(ctx.token, f"events:{alias}:{acao}")
+    ):
+        raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+    fuso = ZoneInfo(ctx.settings.fuso_padrao)
+    try:
+        eventos = parse_eventos(bytes(recurso["raw_ics"]), fuso=fuso)
+    except AppError as exc:
+        if exc.code == RECORRENCIA_NAO_SUPORTADA:
+            raise
+        raise ValidationError(VALIDACAO_FALHOU) from exc
+    return mestre_id, alvo, recurso, calendario, alias, eventos
+
+
+def _validar_scope_escrita(
+    alvo: date | datetime | None,
+    mestre: EventoICS,
+    scope: str | None,
+    pedido: str,
+) -> str:
+    if scope is not None and scope not in ("occurrence", "series"):
+        raise invalido("scope", "use occurrence ou series")
+    if not mestre.rrule:
+        if alvo is not None:
+            raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+        if scope is not None:
+            raise invalido("scope", "não se aplica a evento não recorrente")
+        return "single"
+    if scope is None:
+        raise AppError(ESCOPO_OCORRENCIA_OBRIGATORIO)
+    if scope == "series":
+        if alvo is not None:
+            raise invalido("scope", "series exige o id do mestre")
+        return "series"
+    if alvo is None:
+        raise invalido("scope", "occurrence exige o id da ocorrência")
+    return "occurrence"
+
+
+def _override_para(
+    eventos: list[EventoICS], alvo: date | datetime
+) -> EventoICS | None:
+    return next(
+        (
+            e
+            for e in eventos
+            if e.recurrence_id is not None and _mesmo_valor(e.recurrence_id, alvo)
+        ),
+        None,
+    )
+
+
+def _buscar_ocorrencia_expandida(
+    eventos: list[EventoICS],
+    mestre: EventoICS,
+    recurso: sqlite3.Row,
+    alvo: date | datetime,
+    pedido: str,
+) -> Ocorrencia:
+    if isinstance(alvo, datetime):
+        inicio = alvo
+        fim = alvo + timedelta(seconds=1)
+    else:
+        inicio = datetime.combine(alvo, _time.min, tzinfo=UTC)
+        fim = inicio + timedelta(days=1)
+    try:
+        ocs = expandir(eventos, inicio, fim)
+    except RruleNaoSuportada as exc:
+        regra = str((exc.details or {}).get("rule") or mestre.rrule or "")
+        raise AppError(
+            RRULE_NAO_SUPORTADA,
+            details={
+                "items": [{"event_id": recurso["resource_id"], "rule": regra}]
+            },
+        ) from None
+    for oc in ocs:
+        if oc.recurrence_id is not None and _mesmo_valor(oc.recurrence_id, alvo):
+            return oc
+    raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+
+
+def _item_override(
+    override: EventoICS,
+    alvo: date | datetime,
+    recurso: sqlite3.Row,
+    calendario: sqlite3.Row,
+    mestre: EventoICS,
+    tz_nome: str,
+    fuso: ZoneInfo,
+) -> dict[str, Any]:
+    oc = Ocorrencia(
+        inicio=override.inicio_utc,
+        fim=override.fim_utc,
+        titulo=override.titulo,
+        status=_status(override.status),
+        recurrence_id=alvo,
+        dia_inteiro=override.dia_inteiro,
+        local=override.local,
+        nota=override.nota,
+        uid=override.uid,
+        rrule=mestre.rrule,
+    )
+    return _item_ocorrencia(oc, recurso, calendario, mestre, tz_nome, fuso)
+
+
+def _evento_de_ocorrencia(
+    oc: Ocorrencia,
+    mestre: EventoICS,
+    alvo: date | datetime,
+    raw: bytes,
+) -> EventoICS:
+    inicio = oc.inicio.astimezone(UTC) if isinstance(oc.inicio, datetime) else oc.inicio
+    fim = oc.fim.astimezone(UTC) if isinstance(oc.fim, datetime) else oc.fim
+    return replace(
+        mestre,
+        inicio_utc=inicio,
+        fim_utc=fim,
+        dia_inteiro=oc.dia_inteiro,
+        flutuante=mestre.flutuante,
+        titulo=oc.titulo,
+        local=oc.local,
+        nota=oc.nota,
+        status=(oc.status or "confirmed").upper(),
+        rrule=None,
+        exdates=(),
+        recurrence_id=alvo,
+        sequence=0,
+        raw=raw,
+    )
+
+
+def _exigir_sem_bloqueio(
+    raw: bytes,
+    uid: str,
+    recurrencias: list[date | datetime | None],
+    fuso: ZoneInfo,
+) -> None:
+    encontradas: set[str] = set()
+    for recurrence_id in recurrencias:
+        encontradas |= propriedades_do_componente(
+            raw,
+            uid=uid,
+            recurrence_id=recurrence_id,
+            nomes=_PROPS_BLOQUEIO,
+            fuso=fuso,
+        )
+    if encontradas & {"ATTENDEE", "ORGANIZER"}:
+        raise EdicaoBloqueada("convidados")
+    if "ATTACH" in encontradas:
+        raise EdicaoBloqueada("propriedade")
+
+
+def _chave_rid(valor: date | datetime) -> str:
+    if isinstance(valor, datetime):
+        return "dt:" + valor.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return "d:" + valor.isoformat()
+
+
+def _validar_chaves_patch(dados: dict[str, Any]) -> None:
+    imutaveis = [campo for campo in _IMUTAVEIS_PATCH if campo in dados]
+    if imutaveis:
+        raise ValidationError(
+            VALIDACAO_FALHOU,
+            details={
+                "campos": [
+                    {"campo": campo, "motivo": "campo imutável"} for campo in imutaveis
+                ]
+            },
+        )
+    validar_chaves(dados, permitidas=_CAMPOS_PATCH)
+
+
+def _guardar_pendente(
+    conn: sqlite3.Connection,
+    audit_id: int,
+    pedido: str,
+    uid: str,
+    inicio_relogio: float,
+    exc: Exception,
+) -> ConfirmacaoPendente:
+    fechar_auditoria(
+        conn,
+        audit_id,
+        resultado="unknown",
+        http_status=503,
+        erro_codigo="CONFIRMACAO_PENDENTE",
+        duracao_ms=duracao_ms_desde(inicio_relogio),
+    )
+    return ConfirmacaoPendente(details={"id": pedido, "uid": uid})
+
+
+def _put_auditado(
+    conn: sqlite3.Connection,
+    ctx: RequestContext,
+    *,
+    audit_id: int,
+    href: str,
+    gerado: bytes,
+    if_match: str,
+    pedido: str,
+    uid: str,
+    inicio_relogio: float,
+) -> str | None:
+    try:
+        return caldav.put_recurso(
+            ctx.settings, conn, href, gerado, etag=if_match
+        )
+    except AppleNaoEncontrado:
+        fechar_auditoria(
+            conn,
+            audit_id,
+            resultado="failed",
+            http_status=404,
+            erro_codigo=EVENTO_NAO_ENCONTRADO,
+            duracao_ms=duracao_ms_desde(inicio_relogio),
+        )
+        raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido}) from None
+    except PrecondicaoFalhou:
+        fechar_auditoria(
+            conn,
+            audit_id,
+            resultado="failed",
+            http_status=412,
+            erro_codigo=PRECONDICAO_FALHOU,
+            duracao_ms=duracao_ms_desde(inicio_relogio),
+        )
+        raise AppError(PRECONDICAO_FALHOU, details={"motivo": "etag"}) from None
+    except ConfirmacaoPendente as exc:
+        raise _guardar_pendente(
+            conn, audit_id, pedido, uid, inicio_relogio, exc
+        ) from exc
+    except AppError as exc:
+        fechar_auditoria(
+            conn,
+            audit_id,
+            resultado="failed",
+            http_status=exc.status,
+            erro_codigo=exc.code,
+            duracao_ms=duracao_ms_desde(inicio_relogio),
+        )
+        raise
+    except Exception as exc:
+        log.exception("falha inesperada no PUT de evento request_id=%s", ctx.request_id)
+        raise _guardar_pendente(
+            conn, audit_id, pedido, uid, inicio_relogio, exc
+        ) from exc
+
+
+def _reler_auditado(
+    ctx: RequestContext,
+    conn: sqlite3.Connection,
+    *,
+    audit_id: int,
+    calendar_href: str,
+    href: str,
+    recurso_id: str,
+    uid: str,
+    pedido: str,
+    inicio_relogio: float,
+):
+    try:
+        return reler_recurso(
+            ctx.settings,
+            conn,
+            calendar_href,
+            href,
+            recurso_id=recurso_id,
+            uid=uid,
+        )
+    except ConfirmacaoPendente as exc:
+        fechar_auditoria(
+            conn,
+            audit_id,
+            resultado="unknown",
+            http_status=503,
+            erro_codigo="CONFIRMACAO_PENDENTE",
+            duracao_ms=duracao_ms_desde(inicio_relogio),
+        )
+        raise ConfirmacaoPendente(details={"id": pedido, "uid": uid}) from exc
+
+
+def atualizar(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
+    q = query_permitida(ctx, ("scope",))
+    scope = q.get("scope")
+    if scope is not None and scope not in ("occurrence", "series"):
+        raise invalido("scope", "use occurrence ou series")
+    pedido = params.get("id", "")
+    if_match = _if_match_obrigatorio(ctx)
+    dados = exigir_objeto(ler_json_corpo(ctx))
+    _validar_chaves_patch(dados)
+    if not dados:
+        raise invalido("corpo", "informe ao menos um campo")
+
+    conn = connect(ctx.settings.db_path)
+    try:
+        (
+            mestre_id,
+            alvo,
+            recurso,
+            calendario,
+            alias,
+            eventos,
+        ) = _carregar_recurso_evento(conn, ctx, pedido, "update")
+        _verificar_if_match(recurso, if_match)
+        exigir_escopo(ctx, "events", alias, "update")
+
+        mestre = next((e for e in eventos if e.recurrence_id is None), None)
+        if mestre is None:
+            raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+        modo = _validar_scope_escrita(alvo, mestre, scope, pedido)
+        tz_nome, fuso = validar_tz(dados.get("timezone"), ctx.settings.fuso_padrao)
+
+        overrides = [e for e in eventos if e.recurrence_id is not None]
+        target_override: EventoICS | None = None
+        if modo == "occurrence":
+            assert alvo is not None
+            target_override = _override_para(eventos, alvo)
+            if target_override is not None:
+                base_evento = target_override
+                item_antes = _item_override(
+                    target_override, alvo, recurso, calendario, mestre, tz_nome, fuso
+                )
+            else:
+                oc = _buscar_ocorrencia_expandida(
+                    eventos, mestre, recurso, alvo, pedido
+                )
+                base_evento = _evento_de_ocorrencia(
+                    oc, mestre, alvo, bytes(recurso["raw_ics"])
+                )
+                item_antes = _item_ocorrencia(
+                    oc, recurso, calendario, mestre, tz_nome, fuso
+                )
+        else:
+            base_evento = mestre
+            item_antes = _item_mestre(mestre, recurso, calendario, tz_nome, fuso)
+
+        if set(dados) == {"timezone"}:
+            # `timezone` só muda a apresentação; não há escrita na Apple.
+            return 200, item_antes
+
+        titulo = (
+            validar_titulo(dados.get("title"), "title")
+            if "title" in dados
+            else base_evento.titulo
+        )
+        local = (
+            validar_local(dados.get("location"), "location")
+            if "location" in dados
+            else base_evento.local
+        )
+        notas = (
+            validar_notas(dados.get("notes"), "notes")
+            if "notes" in dados
+            else base_evento.nota
+        )
+        dia_inteiro_base = bool(base_evento.dia_inteiro)
+        if "all_day" in dados:
+            dia_inteiro = validar_bool(dados.get("all_day"), "all_day")
+            if dia_inteiro != dia_inteiro_base and (
+                "start" not in dados or "end" not in dados
+            ):
+                raise invalido("all_day", "exige start e end ao mudar o tipo")
+        else:
+            dia_inteiro = dia_inteiro_base
+
+        if dia_inteiro:
+            if "start" in dados:
+                bruto_inicio = dados.get("start")
+                if not isinstance(bruto_inicio, str) or not _DATA.match(bruto_inicio):
+                    raise invalido("start", "dia inteiro exige YYYY-MM-DD")
+                inicio_novo: date | datetime = parse_data(bruto_inicio, "start")
+            else:
+                if not isinstance(base_evento.inicio_utc, date) or isinstance(
+                    base_evento.inicio_utc, datetime
+                ):
+                    raise invalido("start", "dia inteiro exige YYYY-MM-DD")
+                inicio_novo = base_evento.inicio_utc
+            if "end" in dados:
+                bruto_fim = dados.get("end")
+                if not isinstance(bruto_fim, str) or not _DATA.match(bruto_fim):
+                    raise invalido("end", "dia inteiro exige YYYY-MM-DD")
+                fim_novo: date | datetime = parse_data(bruto_fim, "end")
+            else:
+                if not isinstance(base_evento.fim_utc, date) or isinstance(
+                    base_evento.fim_utc, datetime
+                ):
+                    raise invalido("end", "dia inteiro exige YYYY-MM-DD")
+                fim_novo = base_evento.fim_utc
+            if fim_novo <= inicio_novo:
+                raise invalido("end", "deve ser depois de start")
+            if not isinstance(fim_novo, date) or not isinstance(inicio_novo, date):
+                raise invalido("end", "deve ser depois de start")
+            if (fim_novo - inicio_novo).days > 366:
+                raise invalido("end", "duração máxima de 366 dias")
+        else:
+            if "start" in dados:
+                inicio_novo, _ = parse_data_hora(
+                    dados.get("start"), "start", aceitar_data=False
+                )
+            else:
+                inicio_novo = base_evento.inicio_utc
+            if "end" in dados:
+                fim_novo, _ = parse_data_hora(
+                    dados.get("end"), "end", aceitar_data=False
+                )
+            else:
+                fim_novo = base_evento.fim_utc
+            if not isinstance(inicio_novo, datetime) or not isinstance(fim_novo, datetime):
+                raise invalido("end", "deve ser depois de start")
+            if fim_novo <= inicio_novo:
+                raise invalido("end", "deve ser depois de start")
+            if fim_novo - inicio_novo > timedelta(days=366):
+                raise invalido("end", "duração máxima de 366 dias")
+
+        novo_rrule = base_evento.rrule if modo != "occurrence" else None
+        rrule_override: str | None = None
+        if "recurrence" in dados:
+            if modo == "occurrence":
+                raise invalido("recurrence", "só pode ser alterado na série")
+            rec = dados.get("recurrence")
+            if rec is None:
+                if mestre.rrule and overrides:
+                    raise EdicaoBloqueada("serie")
+                novo_rrule = None
+            else:
+                novo_rrule = _validar_recorrencia_criacao(rec, inicio_novo)
+                rrule_override = novo_rrule
+
+        novas_recorrencias: list[date | datetime | None] = [None]
+        if target_override is not None:
+            novas_recorrencias.append(target_override.recurrence_id)
+        _exigir_sem_bloqueio(
+            bytes(recurso["raw_ics"]), mestre.uid, novas_recorrencias, fuso
+        )
+        if modo == "series":
+            for override in overrides:
+                _exigir_sem_bloqueio(
+                    bytes(recurso["raw_ics"]),
+                    mestre.uid,
+                    [override.recurrence_id],
+                    fuso,
+                )
+
+        novo_evento = replace(
+            base_evento,
+            inicio_utc=inicio_novo,
+            fim_utc=fim_novo,
+            dia_inteiro=dia_inteiro,
+            titulo=titulo,
+            local=local,
+            nota=notas,
+            rrule=None if modo == "occurrence" else novo_rrule,
+            exdates=() if modo == "occurrence" else base_evento.exdates,
+        )
+        agora = datetime.now(UTC).replace(microsecond=0)
+        if modo == "occurrence":
+            if target_override is not None:
+                gerado = gerar_evento(novo_evento, fuso=fuso, agora=agora)
+            else:
+                gerado = adicionar_override(
+                    bytes(recurso["raw_ics"]),
+                    mestre,
+                    novo_evento,
+                    fuso=fuso,
+                    agora=agora,
+                )
+        else:
+            gerado = gerar_evento(novo_evento, fuso=fuso, agora=agora)
+
+        ids_antes = {_chave_rid(o.recurrence_id) for o in overrides}
+        try:
+            eventos_gerados = parse_eventos(gerado, fuso=fuso)
+            mestre_gerado = next(
+                e for e in eventos_gerados if e.recurrence_id is None
+            )
+            ids_depois = {
+                _chave_rid(e.recurrence_id)
+                for e in eventos_gerados
+                if e.recurrence_id is not None
+            }
+            if modo == "occurrence":
+                alvo_gerado = next(
+                    e
+                    for e in eventos_gerados
+                    if e.recurrence_id is not None
+                    and _mesmo_valor(e.recurrence_id, alvo)
+                )
+                _conferir_evento(
+                    alvo_gerado,
+                    mestre.uid,
+                    titulo,
+                    inicio_novo,
+                    fim_novo,
+                    dia_inteiro,
+                    None,
+                    local,
+                    notas,
+                )
+                esperados = ids_antes - (
+                    {_chave_rid(alvo)} if target_override is not None else set()
+                )
+                if not esperados <= ids_depois:
+                    raise ValueError("overrides existentes foram alterados")
+            else:
+                _conferir_evento(
+                    mestre_gerado,
+                    mestre.uid,
+                    titulo,
+                    inicio_novo,
+                    fim_novo,
+                    dia_inteiro,
+                    novo_rrule,
+                    local,
+                    notas,
+                )
+                if ids_antes != ids_depois:
+                    raise ValueError("overrides existentes foram alterados")
+        except Exception as exc:
+            log.error("parse-back do PATCH falhou: %s", type(exc).__name__)
+            raise AppError(ERRO_INTERNO) from exc
+
+        inicio_relogio = time.monotonic()
+        audit_id = abrir_auditoria_escrita(
+            conn,
+            ctx,
+            acao="event.update",
+            recurso_tipo="event",
+            recurso_id=pedido,
+            calendar_id=calendario["calendar_id"],
+            alias=alias,
+            uid=mestre.uid,
+            antes=snapshot_evento(item_antes),
+            depois=None,
+            idempotency_key=None,
+        )
+
+        etag_put = _put_auditado(
+            conn,
+            ctx,
+            audit_id=audit_id,
+            href=recurso["href"],
+            gerado=gerado,
+            if_match=if_match,
+            pedido=pedido,
+            uid=mestre.uid,
+            inicio_relogio=inicio_relogio,
+        )
+        baixado = _reler_auditado(
+            ctx,
+            conn,
+            audit_id=audit_id,
+            calendar_href=calendario["href"],
+            href=recurso["href"],
+            recurso_id=mestre_id,
+            uid=mestre.uid,
+            pedido=pedido,
+            inicio_relogio=inicio_relogio,
+        )
+
+        try:
+            eventos_lidos = parse_eventos(baixado.raw, fuso=fuso)
+            mestre_lido = next(e for e in eventos_lidos if e.recurrence_id is None)
+            ids_lidos = {
+                _chave_rid(e.recurrence_id)
+                for e in eventos_lidos
+                if e.recurrence_id is not None
+            }
+            if modo == "occurrence":
+                alvo_lido = next(
+                    e
+                    for e in eventos_lidos
+                    if e.recurrence_id is not None
+                    and _mesmo_valor(e.recurrence_id, alvo)
+                )
+                _conferir_evento(
+                    alvo_lido,
+                    mestre.uid,
+                    titulo,
+                    inicio_novo,
+                    fim_novo,
+                    dia_inteiro,
+                    None,
+                    local,
+                    notas,
+                )
+                esperados = ids_antes - (
+                    {_chave_rid(alvo)} if target_override is not None else set()
+                )
+                if not esperados <= ids_lidos:
+                    raise ValueError("overrides divergentes na leitura")
+            else:
+                _conferir_evento(
+                    mestre_lido,
+                    mestre.uid,
+                    titulo,
+                    inicio_novo,
+                    fim_novo,
+                    dia_inteiro,
+                    novo_rrule,
+                    local,
+                    notas,
+                )
+                if ids_antes != ids_lidos:
+                    raise ValueError("overrides divergentes na leitura")
+        except Exception as exc:
+            log.error("leitura de volta do PATCH divergente: %s", type(exc).__name__)
+            raise _guardar_pendente(
+                conn, audit_id, pedido, mestre.uid, inicio_relogio, exc
+            ) from exc
+
+        etag_final = baixado.etag or etag_put
+        rid_cache = gravar_cache_escrita(
+            conn,
+            calendario,
+            href=recurso["href"],
+            kind="VEVENT",
+            raw=baixado.raw,
+            uid=mestre.uid,
+            etag=etag_final,
+        )
+        recurso_cache = ResourcesRepo.get_resource_por_id(conn, rid_cache)
+        atualizado = (
+            recurso_cache["sincronizado_em"] if recurso_cache is not None else agora_utc()
+        )
+        if modo == "occurrence":
+            assert alvo is not None
+            alvo_lido = next(
+                e
+                for e in eventos_lidos
+                if e.recurrence_id is not None
+                and _mesmo_valor(e.recurrence_id, alvo)
+            )
+            item_depois = _item_override(
+                alvo_lido,
+                alvo,
+                recurso_cache,
+                calendario,
+                mestre_lido,
+                tz_nome,
+                fuso,
+            )
+        else:
+            item_depois = _item_mestre_conferido(
+                mestre_lido,
+                rid_cache,
+                calendario,
+                tz_nome,
+                fuso,
+                etag_final,
+                atualizado,
+                rrule_original=rrule_override,
+            )
+        fechar_auditoria(
+            conn,
+            audit_id,
+            resultado="success",
+            http_status=200,
+            etag=etag_final,
+            duracao_ms=duracao_ms_desde(inicio_relogio),
+            depois=snapshot_evento(item_depois),
+        )
+        return 200, item_depois
+    finally:
+        conn.close()
+
+
+def apagar(ctx: RequestContext, params: dict[str, str]) -> tuple[int, Any]:
+    if not ctx.settings.allow_delete:
+        raise Forbidden(ESCOPO_INSUFICIENTE)
+    q = query_permitida(ctx, ("scope",))
+    scope = q.get("scope")
+    if scope is not None and scope not in ("occurrence", "series"):
+        raise invalido("scope", "use occurrence ou series")
+    pedido = params.get("id", "")
+    if_match = _if_match_obrigatorio(ctx)
+    corpo = ler_json_corpo(ctx, obrigatorio=False)
+    dados = {} if corpo is None else exigir_objeto(corpo)
+    validar_chaves(dados, permitidas=("confirm_uid",))
+
+    conn = connect(ctx.settings.db_path)
+    try:
+        (
+            mestre_id,
+            alvo,
+            recurso,
+            calendario,
+            alias,
+            eventos,
+        ) = _carregar_recurso_evento(conn, ctx, pedido, "delete")
+        if not token_tem_escopo(ctx.token, f"events:{alias}:read"):
+            raise Forbidden(ESCOPO_INSUFICIENTE)
+        exigir_escopo(ctx, "events", alias, "delete")
+        _verificar_if_match(recurso, if_match)
+
+        mestre = next((e for e in eventos if e.recurrence_id is None), None)
+        if mestre is None:
+            raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+        modo = _validar_scope_escrita(alvo, mestre, scope, pedido)
+
+        confirm = dados.get("confirm_uid")
+        if not isinstance(confirm, str) or not confirm:
+            raise AppError(
+                CONFIRMACAO_OBRIGATORIA,
+                details={"campo": "confirm_uid", "motivo": "ausente"},
+            )
+        if confirm != mestre.uid:
+            raise AppError(
+                CONFIRMACAO_OBRIGATORIA,
+                details={"campo": "confirm_uid", "motivo": "diferente"},
+            )
+
+        tz_nome = ctx.settings.fuso_padrao
+        fuso = ZoneInfo(tz_nome)
+        overrides = [e for e in eventos if e.recurrence_id is not None]
+
+        if modo == "occurrence":
+            assert alvo is not None
+            target_override = _override_para(eventos, alvo)
+            if target_override is not None:
+                item_antes = _item_override(
+                    target_override, alvo, recurso, calendario, mestre, tz_nome, fuso
+                )
+            else:
+                oc = _buscar_ocorrencia_expandida(
+                    eventos, mestre, recurso, alvo, pedido
+                )
+                item_antes = _item_ocorrencia(
+                    oc, recurso, calendario, mestre, tz_nome, fuso
+                )
+            recurrencias_bloqueio: list[date | datetime | None] = [None]
+            if target_override is not None:
+                recurrencias_bloqueio.append(target_override.recurrence_id)
+            _exigir_sem_bloqueio(
+                bytes(recurso["raw_ics"]), mestre.uid, recurrencias_bloqueio, fuso
+            )
+            agora = datetime.now(UTC).replace(microsecond=0)
+            gerado = excluir_ocorrencia(
+                bytes(recurso["raw_ics"]), mestre, alvo, fuso=fuso, agora=agora
+            )
+            try:
+                eventos_gerados = parse_eventos(gerado, fuso=fuso)
+                ainda_override = any(
+                    e.recurrence_id is not None and _mesmo_valor(e.recurrence_id, alvo)
+                    for e in eventos_gerados
+                )
+                if ainda_override:
+                    raise ValueError("override da ocorrência continuou no recurso")
+                ids_antes = {_chave_rid(o.recurrence_id) for o in overrides}
+                ids_depois = {
+                    _chave_rid(e.recurrence_id)
+                    for e in eventos_gerados
+                    if e.recurrence_id is not None
+                }
+                esperados = ids_antes - (
+                    {_chave_rid(alvo)} if target_override is not None else set()
+                )
+                if not esperados <= ids_depois:
+                    raise ValueError("outros overrides foram apagados")
+            except Exception as exc:
+                log.error("parse-back do DELETE de ocorrência falhou: %s", type(exc).__name__)
+                raise AppError(ERRO_INTERNO) from exc
+
+            inicio_relogio = time.monotonic()
+            audit_id = abrir_auditoria_escrita(
+                conn,
+                ctx,
+                acao="event.delete",
+                recurso_tipo="event",
+                recurso_id=pedido,
+                calendar_id=calendario["calendar_id"],
+                alias=alias,
+                uid=mestre.uid,
+                antes=snapshot_evento(item_antes),
+                depois=None,
+                idempotency_key=None,
+            )
+            etag_put = _put_auditado(
+                conn,
+                ctx,
+                audit_id=audit_id,
+                href=recurso["href"],
+                gerado=gerado,
+                if_match=if_match,
+                pedido=pedido,
+                uid=mestre.uid,
+                inicio_relogio=inicio_relogio,
+            )
+            baixado = _reler_auditado(
+                ctx,
+                conn,
+                audit_id=audit_id,
+                calendar_href=calendario["href"],
+                href=recurso["href"],
+                recurso_id=mestre_id,
+                uid=mestre.uid,
+                pedido=pedido,
+                inicio_relogio=inicio_relogio,
+            )
+            try:
+                eventos_lidos = parse_eventos(baixado.raw, fuso=fuso)
+                if any(
+                    e.recurrence_id is not None and _mesmo_valor(e.recurrence_id, alvo)
+                    for e in eventos_lidos
+                ):
+                    raise ValueError("ocorrência ainda presente na leitura")
+                ids_lidos = {
+                    _chave_rid(e.recurrence_id)
+                    for e in eventos_lidos
+                    if e.recurrence_id is not None
+                }
+                esperados = ids_antes - (
+                    {_chave_rid(alvo)} if target_override is not None else set()
+                )
+                if not esperados <= ids_lidos:
+                    raise ValueError("overrides divergentes na leitura")
+            except Exception as exc:
+                log.error("leitura de volta do DELETE divergente: %s", type(exc).__name__)
+                raise _guardar_pendente(
+                    conn, audit_id, pedido, mestre.uid, inicio_relogio, exc
+                ) from exc
+
+            etag_final = baixado.etag or etag_put
+            gravar_cache_escrita(
+                conn,
+                calendario,
+                href=recurso["href"],
+                kind="VEVENT",
+                raw=baixado.raw,
+                uid=mestre.uid,
+                etag=etag_final,
+            )
+            fechar_auditoria(
+                conn,
+                audit_id,
+                resultado="success",
+                http_status=200,
+                etag=etag_final,
+                duracao_ms=duracao_ms_desde(inicio_relogio),
+                depois=None,
+            )
+            return 200, {"deleted": item_antes, "overrides": []}
+
+        item_antes = _item_mestre(mestre, recurso, calendario, tz_nome, fuso)
+        overrides_itens = [
+            _item_override(
+                o,
+                o.recurrence_id,
+                recurso,
+                calendario,
+                mestre,
+                tz_nome,
+                fuso,
+            )
+            for o in overrides
+        ]
+        if modo == "single":
+            overrides_itens = []
+        recurrencias_bloqueio = [None]
+        if modo == "series":
+            recurrencias_bloqueio.extend(o.recurrence_id for o in overrides)
+        _exigir_sem_bloqueio(
+            bytes(recurso["raw_ics"]), mestre.uid, recurrencias_bloqueio, fuso
+        )
+
+        inicio_relogio = time.monotonic()
+        snapshot_antes = snapshot_evento(item_antes)
+        if modo == "series" and overrides_itens:
+            snapshot_antes["overrides"] = [
+                snapshot_evento(o) for o in overrides_itens
+            ]
+        audit_id = abrir_auditoria_escrita(
+            conn,
+            ctx,
+            acao="event.delete",
+            recurso_tipo="event",
+            recurso_id=pedido,
+            calendar_id=calendario["calendar_id"],
+            alias=alias,
+            uid=mestre.uid,
+            antes=snapshot_antes,
+            depois=None,
+            idempotency_key=None,
+        )
+        try:
+            removido = caldav.delete_recurso(
+                ctx.settings, conn, recurso["href"], etag=if_match
+            )
+        except PrecondicaoFalhou:
+            fechar_auditoria(
+                conn,
+                audit_id,
+                resultado="failed",
+                http_status=412,
+                erro_codigo=PRECONDICAO_FALHOU,
+                duracao_ms=duracao_ms_desde(inicio_relogio),
+            )
+            raise AppError(PRECONDICAO_FALHOU, details={"motivo": "etag"}) from None
+        except ConfirmacaoPendente as exc:
+            raise _guardar_pendente(
+                conn, audit_id, pedido, mestre.uid, inicio_relogio, exc
+            ) from exc
+        except AppError as exc:
+            fechar_auditoria(
+                conn,
+                audit_id,
+                resultado="failed",
+                http_status=exc.status,
+                erro_codigo=exc.code,
+                duracao_ms=duracao_ms_desde(inicio_relogio),
+            )
+            raise
+        except Exception as exc:
+            log.exception("falha inesperada no DELETE de evento request_id=%s", ctx.request_id)
+            raise _guardar_pendente(
+                conn, audit_id, pedido, mestre.uid, inicio_relogio, exc
+            ) from exc
+
+        if not removido:
+            ResourcesRepo.delete_resource_por_href(
+                conn, calendario["calendar_id"], recurso["href"]
+            )
+            atualizar_carimbo_calendario(conn, calendario)
+            fechar_auditoria(
+                conn,
+                audit_id,
+                resultado="failed",
+                http_status=404,
+                erro_codigo=EVENTO_NAO_ENCONTRADO,
+                duracao_ms=duracao_ms_desde(inicio_relogio),
+            )
+            raise NotFound(EVENTO_NAO_ENCONTRADO, details={"id": pedido})
+
+        ResourcesRepo.delete_resource_por_href(
+            conn, calendario["calendar_id"], recurso["href"]
+        )
+        atualizar_carimbo_calendario(conn, calendario)
+        fechar_auditoria(
+            conn,
+            audit_id,
+            resultado="success",
+            http_status=200,
+            etag=if_match,
+            duracao_ms=duracao_ms_desde(inicio_relogio),
+            depois=None,
+        )
+        return 200, {"deleted": item_antes, "overrides": overrides_itens}
+    finally:
+        conn.close()

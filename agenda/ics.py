@@ -7,6 +7,7 @@ conhece, porque só reescreve os campos que realmente mudaram.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Iterable
@@ -111,6 +112,7 @@ def gerar_evento(
     evento: EventoICS,
     *,
     fuso: str | tzinfo | None = FUSO_PADRAO,
+    agora: datetime | None = None,
 ) -> bytes:
     """Serializa o evento preservando o que veio em `raw` e não mudou."""
     if evento.raw:
@@ -128,17 +130,120 @@ def gerar_evento(
         else:
             ve = _vevent_do_evento(cal, evento, fuso)
             atual = _extrair(ve, cal, fuso)
-        _aplicar(ve, atual, evento, fuso)
+        _aplicar(ve, atual, evento, fuso, agora=agora)
         return cal.to_ical()
 
     cal = Calendar()
     cal.add("PRODID", PRODID)
     cal.add("VERSION", "2.0")
     ve = Event()
-    ve.add("DTSTAMP", datetime.now(UTC))
+    ve.add("DTSTAMP", (agora or datetime.now(UTC)).astimezone(UTC))
     ve.add("UID", evento.uid)
-    _aplicar(ve, None, evento, fuso)
+    _aplicar(ve, None, evento, fuso, agora=agora)
     cal.add_component(ve)
+    return cal.to_ical()
+
+
+def _mesmo_instante(a: date | datetime, b: date | datetime) -> bool:
+    if isinstance(a, datetime) and isinstance(b, datetime):
+        return a.astimezone(UTC) == b.astimezone(UTC)
+    if isinstance(a, datetime) or isinstance(b, datetime):
+        return False
+    return a == b
+
+
+def propriedades_do_componente(
+    raw: bytes,
+    *,
+    uid: str,
+    recurrence_id: date | datetime | None = None,
+    nomes: Iterable[str],
+    fuso: str | tzinfo | None = FUSO_PADRAO,
+) -> set[str]:
+    """Nomes de `nomes` presentes no VEVENT do UID/RECURRENCE-ID pedido."""
+    _, cal = _carregar(raw)
+    alvos = {str(nome).upper() for nome in nomes}
+    for ve in cal.walk("VEVENT"):
+        try:
+            atual = _extrair(ve, cal, fuso)
+        except AppError:
+            continue
+        if atual.uid != uid:
+            continue
+        if recurrence_id is None:
+            if atual.recurrence_id is not None:
+                continue
+        elif atual.recurrence_id is None or not _mesmo_instante(
+            atual.recurrence_id, recurrence_id
+        ):
+            continue
+        return {
+            nome for nome in alvos if ve.get(nome) is not None
+        }
+    return set()
+
+
+def adicionar_override(
+    raw: bytes,
+    mestre: EventoICS,
+    override: EventoICS,
+    *,
+    fuso: str | tzinfo | None = FUSO_PADRAO,
+    agora: datetime | None = None,
+) -> bytes:
+    """Acrescenta um VEVENT override (RECURRENCE-ID) preservando mestre e demais."""
+    if override.recurrence_id is None:
+        raise ValueError("override exige recurrence_id")
+    if override.rrule:
+        raise ValueError("override não pode ter RRULE")
+    _, cal = _carregar(raw)
+    ve_mestre = _vevent_do_evento(cal, mestre, fuso)
+    ve = deepcopy(ve_mestre)
+    for nome in (
+        "RRULE", "EXDATE", "RDATE", "RECURRENCE-ID", "DTSTART", "DTEND",
+        "DURATION", "SEQUENCE", "LAST-MODIFIED", "STATUS", "SUMMARY",
+        "LOCATION", "DESCRIPTION", "DTSTAMP",
+    ):
+        ve.pop(nome, None)
+    _aplicar(ve, None, override, fuso, agora=agora)
+    ve.add("DTSTAMP", (agora or datetime.now(UTC)).astimezone(UTC))
+    cal.add_component(ve)
+    return cal.to_ical()
+
+
+def excluir_ocorrencia(
+    raw: bytes,
+    mestre: EventoICS,
+    recurrence_id: date | datetime,
+    *,
+    fuso: str | tzinfo | None = FUSO_PADRAO,
+    agora: datetime | None = None,
+) -> bytes:
+    """Remove a ocorrência de uma série: tira override e adiciona EXDATE no mestre.
+
+    Mantém mestre, EXDATEs existentes e os demais overrides. Sobe `SEQUENCE`
+    do mestre e atualiza `LAST-MODIFIED` porque o conteúdo da série mudou.
+    """
+    _, cal = _carregar(raw)
+    for ve in list(cal.walk("VEVENT")):
+        try:
+            atual = _extrair(ve, cal, fuso)
+        except AppError:
+            continue
+        if (
+            atual.uid == mestre.uid
+            and atual.recurrence_id is not None
+            and _mesmo_instante(atual.recurrence_id, recurrence_id)
+        ):
+            cal.subcomponents.remove(ve)
+
+    ve_mestre = _vevent_do_evento(cal, mestre, fuso)
+    atual_mestre = _extrair(ve_mestre, cal, fuso)
+    exdates = list(atual_mestre.exdates)
+    if not any(_mesmo_instante(existente, recurrence_id) for existente in exdates):
+        exdates.append(recurrence_id)
+    novo_mestre = replace(atual_mestre, exdates=tuple(exdates))
+    _aplicar(ve_mestre, atual_mestre, novo_mestre, fuso, agora=agora)
     return cal.to_ical()
 
 
@@ -280,7 +385,14 @@ def _propriedades(ve: Event, nome: str) -> Iterable:
 
 
 # --- escrita -------------------------------------------------------------
-def _aplicar(ve: Event, atual: EventoICS | None, novo: EventoICS, fuso) -> None:
+def _aplicar(
+    ve: Event,
+    atual: EventoICS | None,
+    novo: EventoICS,
+    fuso,
+    *,
+    agora: datetime | None = None,
+) -> None:
     def mudou(campo: str) -> bool:
         return atual is None or getattr(atual, campo) != getattr(novo, campo)
 
@@ -289,9 +401,12 @@ def _aplicar(ve: Event, atual: EventoICS | None, novo: EventoICS, fuso) -> None:
         if valor is not None:
             ve.add(nome, valor)
 
+    conteudo_mudou = atual is not None and _mudou_conteudo(atual, novo)
     sequencia = _sequencia_final(atual, novo)
     if atual is None or sequencia != atual.sequence:
         definir("SEQUENCE", sequencia)
+    if conteudo_mudou:
+        definir("LAST-MODIFIED", (agora or datetime.now(UTC)).astimezone(UTC))
 
     if mudou("uid"):
         definir("UID", novo.uid)
