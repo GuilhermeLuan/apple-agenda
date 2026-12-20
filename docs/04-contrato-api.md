@@ -65,7 +65,7 @@ Formato: `<recurso>:<alias>:<ação>` (fonte: `02-seguranca.md` §3.2).
 | Parte | Valores |
 |---|---|
 | Recurso | `events`, `reminders` |
-| Alias | `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes` |
+| Alias | `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes` (canônicos; o nome exibido no iCloud é configurado por `AGENDA_ALIAS_<ALIAS>`) |
 | Ação | `read`, `create`, `update`, `delete` |
 
 Escopo separado: `audit:read`, só para token de operador.
@@ -82,8 +82,10 @@ Escopo separado: `audit:read`, só para token de operador.
 
 Regras: default deny, sem `*`; presets de leitura (todos os `read`), escrita
 (`read` + `create` + `update`, **sem** `delete`) e exclusão (`delete` **e** `read`,
-porque apagar exige ETag). Ação sem escopo, ou alias fora do escopo, recebe 403;
-alias inexistente recebe 404. Nome do agente na auditoria vem do token, nunca do corpo.
+porque apagar exige ETag). O CLI expande `--preset`/`--todos` em escopos
+concretos; não há curinga armazenado. Ação sem escopo, ou alias fora do escopo,
+recebe 403; alias inexistente recebe 404. Nome do agente na auditoria vem do
+token, nunca do corpo.
 
 ## 3. Rotas
 
@@ -124,7 +126,7 @@ Resposta `200`:
   "ok": true,
   "data": {
     "status": "ok",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "server_time": "2026-12-11T12:00:00Z",
     "checks": {
       "database": {"status": "ok"},
@@ -139,7 +141,7 @@ Resposta `200`:
 Degradado ainda é `200`, com motivo:
 
 ```json
-{"ok": true, "data": {"status": "degraded", "version": "1.0.0", "checks": {"apple_credential": {"status": "error", "message": "Credencial recusada pela Apple"}, "caldav": {"status": "error", "message": "Sem conexão com o shard"}}}, "request_id": "req_01J9Z8K4"}
+{"ok": true, "data": {"status": "degraded", "version": "1.1.0", "checks": {"apple_credential": {"status": "error", "message": "Credencial recusada pela Apple"}, "caldav": {"status": "error", "message": "Sem conexão com o shard"}}}, "request_id": "req_01J9Z8K4"}
 ```
 
 Erro principal: `503 BANCO_INDISPONIVEL` se o SQLite não abrir. Nunca devolve senha ou token.

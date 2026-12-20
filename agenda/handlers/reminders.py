@@ -153,7 +153,7 @@ def listar(ctx: RequestContext, _params: dict[str, str]) -> tuple[int, Any]:
         list_id = q.get("list_id")
         if list_id is not None:
             linha = resolver_calendario(conn, ctx.settings, list_id, "reminders")
-            alias = alias_do_calendario(linha)
+            alias = alias_do_calendario(linha, ctx.settings.aliases)
             if alias is None:
                 raise NotFound(CALENDARIO_NAO_ENCONTRADO, details={"id": list_id})
             exigir_escopo(ctx, "reminders", alias, "read")
@@ -255,13 +255,13 @@ def _criar_operacao(
 
         linhas = [
             linha for linha in garantir_calendarios(conn, ctx.settings)
-            if linha["tipo"] == "reminders" and alias_do_calendario(linha) is not None
+            if linha["tipo"] == "reminders" and alias_do_calendario(linha, ctx.settings.aliases) is not None
         ]
         if len(linhas) != 1:
             raise AppError(PARAMETROS_OBRIGATORIOS, details={"campos": ["list_id"]})
         calendario = linhas[0]
 
-    alias = alias_do_calendario(calendario)
+    alias = alias_do_calendario(calendario, ctx.settings.aliases)
     if alias is None:
         raise NotFound(CALENDARIO_NAO_ENCONTRADO, details={"id": calendario["calendar_id"]})
     exigir_escopo(ctx, "reminders", alias, "create")
@@ -451,7 +451,7 @@ def concluir(
         if recurso is None or recurso["kind"] != "VTODO":
             raise NotFound(LEMBRETE_NAO_ENCONTRADO, details={"id": pedido})
         calendario = CalendarsRepo.get_calendar(conn, recurso["calendar_id"])
-        alias = alias_do_calendario(calendario) if calendario is not None else None
+        alias = alias_do_calendario(calendario, ctx.settings.aliases) if calendario is not None else None
         if calendario is None or alias is None:
             raise NotFound(LEMBRETE_NAO_ENCONTRADO, details={"id": pedido})
         if not token_tem_escopo(ctx.token, f"reminders:{alias}:update"):

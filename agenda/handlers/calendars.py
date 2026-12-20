@@ -44,7 +44,7 @@ def listar(ctx: RequestContext, _params: dict[str, str]) -> tuple[int, Any]:
 
     por_alias: dict[str, Any] = {}
     for linha in linhas:
-        alias = alias_do_calendario(linha)
+        alias = alias_do_calendario(linha, ctx.settings.aliases)
         if alias is None:
             continue
         recurso = recurso_do_alias(alias)

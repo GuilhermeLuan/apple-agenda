@@ -75,28 +75,39 @@ Resultados observados na API (`v1.0.0`, shard `p171-caldav.icloud.com`):
 | F3 | Leitura de volta e listagem do evento de teste | 200; título confere e id aparece na janela |
 | F11 | `GET /v1/audit` com token de operador | 200; `event.create` `success` encontrado |
 | F4/F6 | Limpeza: `DELETE` CalDAV direto com `If-Match`, depois sync | removido; `ausente_no_propfind=true`; GET posterior 404 `EVENTO_NAO_ENCONTRADO` |
-| F8 | `GET /v1/reminders` | 200, porém `count=0`: a lista real chama-se `Lembretes ⚠️` e não casa com o alias fixo `lembretes` |
+| F8 | `GET /v1/reminders` | 200, porém `count=0`: na rodada a lista aparecia como `Lembretes ⚠️` e não casava com o alias fixo `lembretes`. Reverificação real em 2026-12-20: o CalDAV ainda retorna o displayname `Lembretes ⚠️` (a interface mostra "Lembretes"); com `AGENDA_ALIAS_LEMBRETES` apontando para o valor real, a API enxerga a lista (`total=2` pendentes) |
 
-Pendências da rodada real: a lista `Lembretes ⚠️` precisa ser renomeada para
-`Lembretes` ou o mapeamento configurável de aliases (INI-13) precisa entrar
-para F7/F8/F9 enxergarem a lista; F7/F9 (escrita de lembrete) não foram
-exercitados nesta rodada, que foi somente leitura nessa parte. O evento de
-teste foi removido por `DELETE` CalDAV direto, fora da API (F6 é v1.1), então
-essa remoção não gera linha de auditoria própria.
+Pendências da rodada real: a lista pode ser mapeada para o alias canônico
+`lembretes` por `AGENDA_ALIAS_LEMBRETES` (v1.1, `docs/09-operacao.md`) sem
+renomear a lista no iCloud. Na reverificação real de 2026-12-20 o CalDAV ainda
+retornou `Lembretes ⚠️`; com esse valor configurado, `GET /v1/reminders`
+retornou 200 e `total=2` pendentes. F7/F8/F9 reais ainda precisam de uma rodada
+com o mapeamento aplicado no ambiente. O evento de teste foi removido por
+`DELETE` CalDAV direto, fora da API, porque na ocasião F6 ainda não estava no
+código; na v1.1 a exclusão pela API fica coberta por `tests/test_http_v11.py`
+e desligada por padrão. O evento de teste foi
+removido por `DELETE` CalDAV direto, fora da API, porque na ocasião F6 ainda
+não estava no código; na v1.1 a exclusão pela API fica coberta por
+`tests/test_http_v11.py` e desligada por padrão.
 
 ## O que NÃO foi testado nesta rodada
 
 - **Apple real:** a rodada curta de 2026-12-20 cobriu F10/F1/F2/F3/F4/F11 e
   leitura de F8; F7/F9 reais e a lista de lembretes com alias válido seguem
   pendentes (ver acima). Nenhum teste automatizado toca a agenda real (S26).
-- **Deploy/container:** Docker não foi instalado no servidor; build/push da
-  imagem `v1.0.0`, `docker compose up -d`, healthcheck do compose e volta
-  atrás não foram executados.
+- **Deploy/container:** a v1.0.0 foi publicada no GHCR e está rodando no
+  `init01` via Komodo desde 2026-12-20, com `network_mode: host`, data/logs do
+  host em `/home/guilherme/komodo/root/stacks/apple-agenda` com dono
+  `10001:10001` e segredos no Environment do Komodo; OpenBot acessou a API com
+  sucesso. O healthcheck do compose foi validado no deploy; o plano de volta
+  atrás está em `docs/09-operacao.md`.
 - **Decisões de operação:** DS1 (usuário dedicado `agenda`) e DS5 (backup
   cifrado) decididas em 2026-12-19; a restauração automatizada foi testada
   (S23). A criação do usuário/donos no servidor (S25) depende do deploy.
-- **v1.1:** edição (F5/PATCH), exclusão (F6/DELETE) e paginação/filtros extras
-  do audit estão fora da v1 por contrato (`04 §3`, `01 §6`).
+- **v1.1:** edição (F5/PATCH) e exclusão (F6/DELETE) entraram no código e
+  estão cobertas com Apple simulada em `tests/test_http_v11.py`; a rodada real
+  de F5/F6 e paginação/filtros extras do audit ficam para a próxima rodada. A
+  exclusão segue desligada por padrão (`AGENDA_ALLOW_DELETE=false`).
 - **Carga concorrente real:** semáforo/fila da Apple existem no código, mas
   não houve teste de carga dedicado (S17/S18 parcial).
 - **Dependências:** `pip-audit` não rodou neste ambiente; o CI está configurado

@@ -42,9 +42,13 @@ services:
       AGENDA_LOGS_DIR: /var/log/apple-agenda
       # O Compose/Komodo pode usar AGENDA_ENV_FILE para escolher o env_file no
       # host (ex.: .env); dentro do container o app não deve tentar abrir esse
-      # caminho como arquivo. As chaves chegam pelas variáveis do env_file.
+      # caminho como arquivo. As chaves chegam pelas variáveis do env_file ou
+      # pelo Environment do Komodo.
       AGENDA_ENV_FILE: ""
       TZ: America/Sao_Paulo
+      # Opcionais (defina no Environment do Komodo quando precisar):
+      #   AGENDA_ALIAS_LEMBRETES="Lista de Casa"  (nome exibido no iCloud)
+      #   AGENDA_ALLOW_DELETE=false              (F6 fica desligado por padrão)
 
     volumes:
       - ./data:/var/lib/apple-agenda

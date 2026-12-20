@@ -131,7 +131,7 @@ Resposta `200` (`04 §4.1`):
   "ok": true,
   "data": {
     "status": "ok",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "server_time": "2026-12-11T12:00:00Z",
     "checks": {
       "database": {"status": "ok"},

@@ -111,7 +111,7 @@ Não há usuário e senha de aplicação. O token é a única credencial do agen
 Formato: `<recurso>:<alias>:<ação>`.
 
 - Recurso: `events` ou `reminders`.
-- Alias: `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes`, definidos em configuração fechada.
+- Alias: `pessoal`, `trabalho`, `faculdade`, `estudos`, `lembretes`, nomes canônicos fixos; o mapa fechado em configuração (`AGENDA_ALIAS_<ALIAS>`) só diz qual nome exibido do calendário/lista do iCloud cada alias representa.
 - Ação: `read`, `create`, `update` ou `delete`.
 - `audit:read` é escopo separado, só para o token de operador.
 
@@ -126,8 +126,8 @@ Formato: `<recurso>:<alias>:<ação>`.
 
 Regras:
 
-- **Default deny:** token sem escopo não faz nada. Não existe `*` nem escopo global na v1.
-- **Presets:** leitura (todos os `read` escolhidos), escrita (`read` + `create` + `update`, sem delete) e exclusão (`delete` + `read`, porque apagar exige ETag). O preset de escrita não inclui delete.
+- **Default deny:** token sem escopo não faz nada. Não existe `*` nem escopo global na v1; o CLI pode expandir um preset para todos os aliases (`--todos`), mas grava os escopos concretos, sem curinga.
+- **Presets:** leitura (todos os `read` escolhidos), escrita (`read` + `create` + `update`, sem delete) e exclusão (`delete` + `read`, porque apagar exige ETag). O preset de escrita não inclui delete. O CLI `emitir` aceita `--preset` com `--alias`/`--todos`; `--escopo` continua disponível.
 - **Listagem F1:** retorna apenas os aliases que o token pode ler. Não revela os demais.
 - **Ação sem escopo:** 403, inclusive para token só de leitura que tenta criar, editar ou apagar (F12).
 - **Alias fora do escopo:** 403. Alias inexistente: 404. Os nomes de alias são fixos e conhecidos, então não há segredo a esconder.
@@ -158,7 +158,7 @@ Regras:
 6. Evento com `ATTENDEE` ou `ORGANIZER` é bloqueado com 409 para não disparar cancelamento a convidados.
 7. Snapshot completo do evento no audit antes da exclusão; a resposta devolve o conteúdo removido (F6).
 8. Limite de taxa menor, de 10 exclusões por minuto por token.
-9. F6 é v1.1: antes de ligar, B8 precisa estar fechado.
+9. F6 é v1.1 e fica **desligada por padrão** (`AGENDA_ALLOW_DELETE=false`); com a flag desligada a rota responde 403 sem tocar na Apple. Só ligue com token de exclusão dedicado e decisão DS4 registrada. Os controles de B8 estão implementados e cobertos por teste (`tests/test_http_v11.py`).
 
 **Editar exige:**
 
@@ -458,7 +458,7 @@ Todos os testes são para executar depois, contra instância mock com credencial
 | DS1 | Isolar o serviço em usuário Unix dedicado | Criar `appleagenda`; agentes continuam como `openbot` e só falam com a API | Registrar aceite do R01; o token deixa de proteger contra agente comprometido |
 | DS2 | Onde os agentes guardam o token | Cofre com ACL por agente; se não houver, arquivo 600 por agente | Aceitar que, no mesmo usuário, um agente lê o token do outro |
 | DS3 | Usar a conta Apple atual ou uma conta separada | Conta separada, se der para compartilhar os calendários; reduz o raio de dano | Aceitar R02 e revogar rápido em incidente |
-| DS4 | Habilitar F6, exclusão | Só na v1.1, com token de exclusão dedicado a um agente confiável; padrão desligado | Manter exclusão desligada; criar e editar continuam |
+| DS4 | Habilitar F6, exclusão | Só na v1.1, com token de exclusão dedicado a um agente confiável; padrão desligado (`AGENDA_ALLOW_DELETE=false`) | Manter exclusão desligada; criar e editar continuam |
 | DS5 | Retenção e backup | Audit de 90 dias; backup cifrado ou sem a senha; testar restauração | Definir outro prazo e assumir o risco de retenção |
 | DS6 | Quem lê o audit | Só o token de operador, guardado pelo usuário ou pelo Líder | Se um agente comum tiver `audit:read`, ele vê dados de todos |
 

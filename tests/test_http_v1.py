@@ -114,8 +114,10 @@ class FakeCalDAV:
         }
         self.contador = 0
         self.puts = 0
+        self.deletes = 0
         self.erro_calendarios = None
         self.erro_put = None
+        self.erro_delete = None
         self.erro_multiget = None
         self.puts_ligados = False
 
@@ -163,6 +165,21 @@ class FakeCalDAV:
         self.recursos[calendario][href] = (novo_etag, bytes(corpo))
         return novo_etag
 
+    def delete_recurso(self, settings, conn, href, *, etag=None, **kw):
+        if self.erro_delete is not None:
+            raise self.erro_delete
+        calendario = next((h for h in self.recursos if href.startswith(h)), None)
+        if calendario is None:
+            return False
+        existente = self.recursos[calendario].get(href)
+        if existente is None:
+            return False
+        if etag is not None and existente[0] != etag:
+            raise PrecondicaoFalhou()
+        del self.recursos[calendario][href]
+        self.deletes += 1
+        return True
+
     def seed(self, calendar_href: str, nome: str, raw: bytes, etag: str | None = None) -> str:
         href = calendar_href + nome
         if etag is None:
@@ -185,11 +202,16 @@ class Resposta:
 
 class V1Base(unittest.TestCase):
     token_padrao = True
+    allow_delete = False
+    aliases = None
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="agenda-v1-")
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
+        extras = {}
+        if self.aliases is not None:
+            extras["aliases"] = dict(self.aliases)
         self.settings = Settings(
             env="dev",
             host="127.0.0.1",
@@ -200,15 +222,22 @@ class V1Base(unittest.TestCase):
             apple_app_password="senha-canario-v1",
             fuso_padrao="America/Sao_Paulo",
             janela_max_dias=90,
-            allow_delete=False,
+            allow_delete=self.allow_delete,
             log_level="DEBUG",
+            **extras,
         )
         self.conn = connect(self.settings.db_path)
         init_db(self.conn)
         self.addCleanup(self.conn.close)
 
         self.apple = FakeCalDAV()
-        for nome in ("propfind_calendarios", "propfind_recursos", "multiget", "put_recurso"):
+        for nome in (
+            "propfind_calendarios",
+            "propfind_recursos",
+            "multiget",
+            "put_recurso",
+            "delete_recurso",
+        ):
             patcher = mock.patch(
                 f"agenda.caldav.{nome}", getattr(self.apple, nome)
             )

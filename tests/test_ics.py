@@ -14,6 +14,8 @@ from agenda.errors import RECORRENCIA_NAO_SUPORTADA, VALIDACAO_FALHOU, Validatio
 from agenda.ics import (
     EventoICS,
     RecorrenciaNaoSuportada,
+    adicionar_override,
+    excluir_ocorrencia,
     gerar_evento,
     parse_evento,
     parse_eventos,
@@ -634,3 +636,52 @@ def test_texto_com_carga_fica_texto_e_nao_cria_componente():
     devolta = parse_evento(saida)
     assert devolta.titulo == titulo.replace("\r\n", "\n")
     assert devolta.nota == nota.replace("\r\n", "\n")
+
+
+# --- v1.1: edição preserva sequência/data e helpers de override/exclusão ---
+def test_ultima_modificacao_e_gravada_quando_conteudo_muda():
+    evento = parse_evento(COM_SEQUENCE)
+    agora = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    saida = gerar_evento(replace(evento, titulo="Novo"), agora=agora)
+    ve = list(Calendar.from_ical(saida).walk("VEVENT"))[0]
+    self_lm = ve.get("LAST-MODIFIED")
+    assert self_lm is not None
+    assert self_lm.dt.astimezone(UTC) == agora
+    assert int(ve.get("SEQUENCE")) == 2
+
+
+def test_adicionar_override_preserva_mestre_e_x_custom():
+    bruto = _fixture("serie_semanal_com_override.ics")
+    eventos = parse_eventos(bruto)
+    mestre = eventos[0]
+    alvo = datetime(2026, 3, 9, 13, tzinfo=UTC)
+    novo = EventoICS(
+        uid=mestre.uid,
+        inicio_utc=datetime(2026, 3, 9, 18, tzinfo=UTC),
+        fim_utc=datetime(2026, 3, 9, 19, tzinfo=UTC),
+        titulo="Remarcada",
+        status="CONFIRMED",
+        recurrence_id=alvo,
+        raw=bruto,
+    )
+    gerado = adicionar_override(bruto, mestre, novo)
+    lidos = parse_eventos(gerado)
+    assert len(lidos) == 3
+    assert lidos[0].rrule == mestre.rrule
+    assert lidos[1].recurrence_id == eventos[1].recurrence_id
+    assert lidos[2].recurrence_id == alvo
+    assert lidos[2].inicio_utc == novo.inicio_utc
+    assert lidos[2].titulo == "Remarcada"
+
+
+def test_excluir_ocorrencia_adiciona_exdate_e_remove_override():
+    bruto = _fixture("serie_semanal_com_override.ics")
+    mestre = parse_eventos(bruto)[0]
+    alvo_override = datetime(2026, 3, 16, 13, tzinfo=UTC)
+    gerado = excluir_ocorrencia(bruto, mestre, alvo_override)
+    lidos = parse_eventos(gerado)
+    assert len(lidos) == 1
+    assert lidos[0].recurrence_id is None
+    assert alvo_override in lidos[0].exdates
+    ve = list(Calendar.from_ical(gerado).walk("VEVENT"))[0]
+    assert int(ve.get("SEQUENCE")) == 1

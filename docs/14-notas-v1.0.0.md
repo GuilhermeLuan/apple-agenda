@@ -42,8 +42,11 @@ log.
   de teste e auditoria (ver `docs/12-regressao-v1.md`). Ela revelou que o
   `.well-known/caldav` da Apple responde 400 e que o `PROPFIND` traz a coleção
   do calendário; ambos foram corrigidos no cliente CalDAV. A lista real
-  `Lembretes ⚠️` não casa com o alias fixo `lembretes`; F7/F9 reais seguem
-  pendentes até renomear a lista ou entrar o mapeamento de aliases (INI-13).
+  a lista observada então como `Lembretes ⚠️` não casava com o alias fixo
+  `lembretes`; o mapeamento configurável de aliases entrou na v1.1. Na
+  reverificação real de 2026-12-20 o CalDAV ainda retornava `Lembretes ⚠️`
+  (embora a interface mostre "Lembretes"), e o alias configurado passa a
+  enxergá-la.
 - **DS1** (usuário dedicado `agenda`) e **DS5** (backup cifrado) foram
   decididas pelo usuário em 2026-12-19; a aplicação no servidor entra no
   deploy.
@@ -63,3 +66,9 @@ log.
 
 A aprovação final do usuário (`INI-41`) deve ser registrada antes de declarar
 a versão em produção.
+
+> **Atualização (2026-12-20):** a v1.0.0 foi publicada no GHCR e está rodando
+> no `init01` via Komodo, com OpenBot já acessando a API. A evolução para v1.1
+> (F5/F6, aliases configuráveis e presets no CLI) está em
+> [docs/15-notas-v1.1.md](15-notas-v1.1.md) e a operação atual em
+> [docs/09-operacao.md](09-operacao.md).

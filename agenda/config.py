@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,6 +15,20 @@ NIVEIS_LOG = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 AMBIENTES = {"dev", "prod"}
 _VERDADEIROS = {"1", "true", "sim", "yes", "on"}
 _FALSOS = {"0", "false", "nao", "não", "no", "off"}
+
+# Aliases canônicos: são os nomes usados nos escopos dos tokens. A configuração
+# (AGENDA_ALIAS_<ALIAS>) só decide qual calendário/lista do iCloud cada alias
+# representa, pelo nome exibido. Os defaults mantêm o comportamento da v1.
+ALIASES_EVENTOS = ("pessoal", "trabalho", "faculdade", "estudos")
+ALIAS_LEMBRETES = "lembretes"
+ALIASES = ALIASES_EVENTOS + (ALIAS_LEMBRETES,)
+ALIASES_PADRAO = {
+    "pessoal": "Pessoal",
+    "trabalho": "Trabalho",
+    "faculdade": "Faculdade",
+    "estudos": "Estudos",
+    "lembretes": "Lembretes",
+}
 
 
 @dataclass(frozen=True)
@@ -29,6 +44,9 @@ class Settings:
     janela_max_dias: int = 90
     allow_delete: bool = False
     log_level: str = "INFO"
+    aliases: dict[str, str] = field(
+        default_factory=lambda: dict(ALIASES_PADRAO)
+    )
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
@@ -86,6 +104,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
     if nivel not in NIVEIS_LOG:
         raise ConfigError("AGENDA_LOG_LEVEL inválido; use DEBUG, INFO, WARNING, ERROR ou CRITICAL.")
 
+    aliases = _carregar_aliases(obter)
+
     return Settings(
         env=env,
         host=host,
@@ -98,7 +118,38 @@ def load_settings(env_file: Path | None = None) -> Settings:
         janela_max_dias=janela,
         allow_delete=allow_delete,
         log_level=nivel,
+        aliases=aliases,
     )
+
+
+def _normalizar_nome(valor: str) -> str:
+    texto = unicodedata.normalize("NFKD", valor)
+    sem_acento = "".join(c for c in texto if not unicodedata.combining(c))
+    return " ".join(sem_acento.casefold().split())
+
+
+def _carregar_aliases(obter) -> dict[str, str]:
+    """Lê AGENDA_ALIAS_<ALIAS>=<nome exibido>; vazio/duplicado falha no boot."""
+    aliases: dict[str, str] = {}
+    vistos: dict[str, str] = {}
+    for alias in ALIASES:
+        chave = f"AGENDA_ALIAS_{alias.upper()}"
+        valor = (obter(chave, ALIASES_PADRAO[alias]) or "").strip()
+        if not valor:
+            raise ConfigError(f"{chave} não pode ser vazio.")
+        if len(valor) > 255:
+            raise ConfigError(f"{chave} deve ter no máximo 255 caracteres.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in valor):
+            raise ConfigError(f"{chave} contém caractere de controle.")
+        normalizado = _normalizar_nome(valor)
+        if normalizado in vistos:
+            anterior = vistos[normalizado]
+            raise ConfigError(
+                f"{chave} aponta para o mesmo calendário que AGENDA_ALIAS_{anterior.upper()}."
+            )
+        vistos[normalizado] = alias
+        aliases[alias] = valor
+    return aliases
 
 
 def _resolver_arquivo(env_file: Path | None) -> Path | None:

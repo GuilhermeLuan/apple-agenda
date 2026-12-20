@@ -5,8 +5,29 @@ reiniciar, rotacionar segredo, emitir token, voltar versão, fazer backup e
 resolver os erros que já apareceram.
 
 Vale para a instalação em Docker Compose na raiz do projeto, decidida em
-`docs/03-arquitetura.md` §6. A porta é só `127.0.0.1:8787`, nada de fora da
-máquina alcança a API.
+`docs/03-arquitetura.md` §6, e para o deploy em produção no `init01` via
+Komodo. A porta é só `127.0.0.1:8787`, nada de fora da máquina alcança a API.
+
+## Deploy atual no init01 (Komodo)
+
+O deploy da v1.0.0 foi feito pelo Komodo, não por `docker compose` manual na
+raiz do repositório. O que já está valendo:
+
+- stack `apple-agenda` no `init01`, imagem `ghcr.io/guilhermeluan/apple-agenda:1.0.0`,
+  com `network_mode: host` e o processo ouvindo em `127.0.0.1:8787`;
+- banco e logs no host em `/home/guilherme/komodo/root/stacks/apple-agenda`
+  (`data/` e `logs/`), com dono `10001:10001`;
+- segredos (`APPLE_ID`, `APPLE_APP_PASSWORD`) e variáveis `AGENDA_*` no
+  **Environment** do Komodo, não no repositório; o compose define
+  `AGENDA_ENV_FILE=""` para o app não tentar abrir o caminho do host dentro do
+  container;
+- OpenBot já alcançou a API em `http://127.0.0.1:8787` com token guardado no
+  cofre dele.
+
+No Komodo, mudanças de ambiente (inclusive `AGENDA_ALIAS_*` e
+`AGENDA_ALLOW_DELETE`) são feitas no Environment da stack e aplicadas com
+redeploy/recreate do serviço. Os comandos de `docker compose` abaixo continuam
+válidos para instalação manual e servem de referência para o que a stack faz.
 
 ## Antes de começar
 
@@ -43,9 +64,39 @@ host, a API fica exatamente no loopback da máquina, como o `02` §7.1 exige, e
 não existe `ports:` a conferir.
 
 Variáveis conferidas contra o `agenda/config.py`: `AGENDA_HOST`, `AGENDA_PORT`,
-`AGENDA_DB_PATH`, `AGENDA_LOGS_DIR`. Não use `AGENDA_DB` nem `AGENDA_LOG_DIR`,
-que era o nome antigo no compose e fazia o serviço tentar gravar em `/app`, que
-é somente leitura.
+`AGENDA_DB_PATH`, `AGENDA_LOGS_DIR`, `AGENDA_TZ_PADRAO`,
+`AGENDA_JANELA_MAX_DIAS`, `AGENDA_ALLOW_DELETE`, `AGENDA_LOG_LEVEL`,
+`APPLE_ID`, `APPLE_APP_PASSWORD` e os opcionais `AGENDA_ALIAS_PESSOAL`,
+`AGENDA_ALIAS_TRABALHO`, `AGENDA_ALIAS_FACULDADE`, `AGENDA_ALIAS_ESTUDOS`,
+`AGENDA_ALIAS_LEMBRETES`. Não use `AGENDA_DB` nem `AGENDA_LOG_DIR`, que era o
+nome antigo no compose e fazia o serviço tentar gravar em `/app`, que é somente
+leitura.
+
+### Aliases de calendário/lista
+
+Os escopos dos tokens usam os nomes canônicos `pessoal`, `trabalho`,
+`faculdade`, `estudos` e `lembretes`. O nome exibido no iCloud é só o alvo do
+alias e pode ser trocado no Environment do Komodo, em
+`AGENDA_ALIAS_<ALIAS>` (comparação sem diferenciar acento, caixa ou espaços):
+
+```text
+# exemplo: só defina se o nome exibido no iCloud for diferente do padrão
+AGENDA_ALIAS_LEMBRETES=Lista de Casa
+AGENDA_ALIAS_PESSOAL=Pessoal
+AGENDA_ALIAS_TRABALHO=Trabalho
+AGENDA_ALIAS_FACULDADE=Faculdade
+AGENDA_ALIAS_ESTUDOS=Estudos
+```
+
+Assim uma lista chamada, por exemplo, `Lista de Casa` funciona com o escopo
+`reminders:lembretes:*` sem renomear a lista no iCloud; com o nome padrão
+`Lembretes` não é necessário definir nada. Use sempre o nome exibido que o
+CalDAV retorna: na reverificação de 2026-12-20 a lista aparecia como
+`Lembretes ⚠️` no servidor, embora a interface mostrasse "Lembretes". Depois de trocar o mapeamento,
+reinicie a stack e chame `GET /v1/calendars` uma vez com um token que tenha
+leitura para atualizar o cache de nomes; se o valor estiver vazio, duplicado ou
+apontar dois aliases para o mesmo calendário, o boot falha fechado com
+`configuração inválida`.
 
 Confira depois de subir:
 
@@ -153,7 +204,27 @@ rotação só termina com a revogação feita.
 Um token por agente, com escopo por calendário. O valor em claro aparece uma
 única vez; o banco guarda só o hash.
 
-Emitir:
+Emitir com preset (recomendado):
+
+```bash
+# leitura/escrita (sem delete) em um alias
+docker compose exec api python -m agenda.cli.tokens emitir \
+  --db /var/lib/apple-agenda/agenda.db \
+  --agente front --preset escrita --alias pessoal
+
+# preset aplicado a todos os aliases canônicos
+docker compose exec api python -m agenda.cli.tokens emitir \
+  --db /var/lib/apple-agenda/agenda.db \
+  --agente resumo-diario --preset leitura --todos
+
+# um agente confiável com todas as ações em todos os aliases:
+# escrita (read+create+update) + exclusão (delete+read) para --todos
+docker compose exec api python -m agenda.cli.tokens emitir \
+  --db /var/lib/apple-agenda/agenda.db \
+  --agente openbot --preset escrita --todos --preset exclusao --todos
+```
+
+Também é possível continuar usando `--escopo` granular:
 
 ```bash
 docker compose exec api python -m agenda.cli.tokens emitir \
@@ -164,8 +235,16 @@ docker compose exec api python -m agenda.cli.tokens emitir \
 ```
 
 As ações aceitas são `read`, `create`, `update` e `delete`, e o alias do
-calendário tem que ser um dos fixos (`pessoal`, `trabalho`, `faculdade`,
-`estudos`, `lembretes`). Escrita nunca vem com `delete` no mesmo preset.
+calendário tem que ser um dos canônicos (`pessoal`, `trabalho`, `faculdade`,
+`estudos`, `lembretes`). Presets são `leitura` (`read`), `escrita`
+(`read+create+update`, sem delete) e `exclusao` (`delete+read`, porque apagar
+exige ETag). `--alias` pode ser repetido; `--todos` expande o preset para todos
+os aliases. O token guarda escopos concretos, nunca `*`. Para incluir
+`audit:read` de operador, use `--escopo audit:read --operador`.
+
+O F6 (exclusão) continua **desligado por padrão**: mesmo com token de
+exclusão, a rota responde 403 enquanto `AGENDA_ALLOW_DELETE` não for `true` no
+Environment. Só habilite com token dedicado e decisão DS4 registrada.
 
 Guardar o valor na hora, em arquivo 600 do agente (ou no cofre dele), e nunca
 em chat, issue, URL ou histórico de shell. Sem cofre, o combinado é arquivo
@@ -212,7 +291,9 @@ propósito (`SchemaMaisNovoError`, exit 2) em vez de rebaixar dado em produção
 Nesse caso a saída é restaurar o backup feito antes da atualização, seção 6.
 
 Para voltar à versão fixa do compose, rode `docker compose up -d --force-recreate`
-sem a variável.
+sem a variável. No Komodo, aponte a imagem da stack para a tag anterior no
+Environment/painel e faça redeploy; confira o `/v1/health` e os logs do mesmo
+jeito.
 
 ## 6. Banco e backup (DS5: cifrado)
 
@@ -277,12 +358,19 @@ e `docker compose ps`.
 | `exited (1)` com `não foi possível abrir o socket` ou `address already in use` | Outra coisa ocupando a 8787 | `ss -ltnp \| grep 8787`, parar o outro processo ou serviço, subir de novo |
 | Arquivo de ambiente com permissão errada (`644` ou dono errado) | Cópia sem `chmod`, edição como outro usuário | `chmod 600` e dono `root:root`. A versão atual não recusa o boot por permissão, então esse check é manual: `stat -c '%a %U:%G' /etc/apple-agenda/apple-agenda.env` tem que dar `600 root:root` |
 | `401 TOKEN_INVALIDO` em agente que funcionava | Token revogado, expirado ou banco restaurado de antes da emissão | `listar` na seção 4, conferir `revogado_em` e `expira_em`, emitir um novo se preciso |
+| Calendário/lista não aparece em `/v1/calendars` ou lembretes vêm `count=0` | Nome exibido no iCloud diferente do alvo do alias (ex.: `Lista de Casa` vs `Lembretes`) | Conferir `AGENDA_ALIAS_<ALIAS>` no Environment, reiniciar e chamar `GET /v1/calendars`; nomes duplicados/vazios falham no boot |
+| `DELETE /v1/events/{id}` responde 403 mesmo com token de exclusão | `AGENDA_ALLOW_DELETE` está `false` (padrão) | Decidir DS4 e ligar `AGENDA_ALLOW_DELETE=true` no Environment com token dedicado; sem isso F6 fica desligada |
+| `PATCH`/`DELETE` retorna 428 ou 412 | Falta `If-Match` ou a revision lida está vencida | Ler o evento de novo e enviar a `revision` atual em `If-Match`; o servidor não sobrescreve dado alheio |
 | `down` e o container não volta no boot do host | Alguém rodou `stop`/`down`, ou a política `restart` foi alterada | `docker compose up -d`, depois conferir `restart: unless-stopped` no compose |
 
 ## Decisões de operação
 
 - **DS1, usuário Unix:** decidido em 2026-12-19 — usuário dedicado `agenda`
-  (uid/gid `10001` no container), nunca `openbot`. Falta apenas criar o
-  usuário/donos no servidor no momento do deploy.
+  (uid/gid `10001` no container), nunca `openbot`. Aplicado no deploy em
+  Komodo: `data/` e `logs/` do host são do `10001:10001`.
 - **DS5, backup:** decidido em 2026-12-19 — backup cifrado com chave 600 fora
   do arquivo de backup; restauração automatizada coberta por teste.
+- **Deploy:** v1.0.0 rodando no `init01` via Komodo desde 2026-12-20, com
+  OpenBot validado. A v1.1 (F5/F6, aliases configuráveis e presets no CLI)
+  está no código; para produção, publique/tague a imagem e faça redeploy da
+  stack com a tag fixada.

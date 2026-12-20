@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from agenda.config import ALIASES, ALIASES_EVENTOS, ALIAS_LEMBRETES
 from agenda.storage.repo import transacao
 
 PREFIXO = "oaa_v1_"
@@ -32,9 +33,6 @@ _ALFABETO = frozenset(
 )
 _FORMATO_TS = "%Y-%m-%dT%H:%M:%SZ"
 
-ALIASES_EVENTOS = ("pessoal", "trabalho", "faculdade", "estudos")
-ALIAS_LEMBRETES = "lembretes"
-ALIASES = ALIASES_EVENTOS + (ALIAS_LEMBRETES,)
 ACOES = ("read", "create", "update", "delete")
 
 _ESCOPO_RE = re.compile(
