@@ -84,7 +84,7 @@ v1.1 em [docs/15-notas-v1.1.md](docs/15-notas-v1.1.md). DS1 (usuário dedicado
 Checklist do que falta fazer no Komodo para a v1.1 ir ao ar:
 
 - [ ] Após o merge do PR, publicar a imagem da v1.1 (tag `v1.1.0` ou usar `latest`/`sha-<commit>` gerado pelo push na `main`) e apontar a stack `apple-agenda` no Komodo para essa imagem com redeploy
-- [ ] Conferir o nome exibido da lista no iCloud: com `Lembretes` o alias padrão já casa; se estiver diferente, definir `AGENDA_ALIAS_LEMBRETES` no Environment do Komodo; após o redeploy, chamar `GET /v1/calendars` uma vez para atualizar o cache de nomes
+- [ ] Conferir o nome exibido da lista no CalDAV/iCloud e definir `AGENDA_ALIAS_LEMBRETES` no Environment do Komodo com o nome exato retornado pelo servidor (na verificação real de 2026-12-20 o CalDAV ainda retornou `Lembretes ⚠️`, embora a interface mostre `Lembretes`; com o padrão `Lembretes` o alias já casa); após o redeploy, chamar `GET /v1/calendars` uma vez para atualizar o cache de nomes
 - [ ] Confirmar que `AGENDA_ALLOW_DELETE` está ausente ou `false` no Environment do Komodo; só mudar para `true` com token de exclusão dedicado e decisão DS4 registrada
 - [ ] Conferir que `AGENDA_ENV_FILE=""` e que `APPLE_ID`, `APPLE_APP_PASSWORD` e as variáveis `AGENDA_*` continuam no Environment do Komodo (não no repositório), e que `data/` e `logs/` do host em `/home/guilherme/komodo/root/stacks/apple-agenda` seguem com dono `10001:10001`
 - [ ] Depois do redeploy, validar `GET /v1/health`, `GET /v1/calendars`, `GET /v1/reminders` e o acesso do OpenBot; executar a rodada real autorizada de F5/F6 (INI-48)

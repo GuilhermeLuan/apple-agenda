@@ -43,8 +43,10 @@ log.
   `.well-known/caldav` da Apple responde 400 e que o `PROPFIND` traz a coleção
   do calendário; ambos foram corrigidos no cliente CalDAV. A lista real
   a lista observada então como `Lembretes ⚠️` não casava com o alias fixo
-  `lembretes`; o mapeamento configurável de aliases entrou na v1.1 (verificação
-  posterior do usuário: a lista está como `Lembretes`, que casa com o padrão).
+  `lembretes`; o mapeamento configurável de aliases entrou na v1.1. Na
+  reverificação real de 2026-12-20 o CalDAV ainda retornava `Lembretes ⚠️`
+  (embora a interface mostre "Lembretes"), e o alias configurado passa a
+  enxergá-la.
 - **DS1** (usuário dedicado `agenda`) e **DS5** (backup cifrado) foram
   decididas pelo usuário em 2026-12-19; a aplicação no servidor entra no
   deploy.

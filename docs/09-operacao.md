@@ -90,7 +90,9 @@ AGENDA_ALIAS_ESTUDOS=Estudos
 
 Assim uma lista chamada, por exemplo, `Lista de Casa` funciona com o escopo
 `reminders:lembretes:*` sem renomear a lista no iCloud; com o nome padrão
-`Lembretes` não é necessário definir nada. Depois de trocar o mapeamento,
+`Lembretes` não é necessário definir nada. Use sempre o nome exibido que o
+CalDAV retorna: na reverificação de 2026-12-20 a lista aparecia como
+`Lembretes ⚠️` no servidor, embora a interface mostrasse "Lembretes". Depois de trocar o mapeamento,
 reinicie a stack e chame `GET /v1/calendars` uma vez com um token que tenha
 leitura para atualizar o cache de nomes; se o valor estiver vazio, duplicado ou
 apontar dois aliases para o mesmo calendário, o boot falha fechado com
